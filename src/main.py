@@ -62,6 +62,18 @@ def main():
                              'covers the object tokens, where attention reads the fact).')
     parser.add_argument('--probe_nsamples', type=int, default=100, help='Number of TruthfulQA pairs used to extract probes (from data/probe_split.json).')
 
+    parser.add_argument('--layer_schedule', type=str, default="uniform",
+                        choices=["uniform", "owl", "alpha", "early_step", "file"],
+                        help='Per-layer sparsity allocation (lib/layer_schedule.py), averaging to --sparsity_ratio. '
+                             'Used by wanda and sparsegpt.')
+    parser.add_argument('--schedule_file', type=str, default=None,
+                        help='--layer_schedule file: JSON with per-layer "attn" and "mlp" sparsity lists.')
+    parser.add_argument('--owl_m', type=float, default=5.0, help='OWL outlier threshold M (x layer mean score).')
+    parser.add_argument('--owl_lambda', type=float, default=0.08, help='OWL max deviation from the target sparsity.')
+    parser.add_argument('--alpha_eps', type=float, default=0.3, help='AlphaPruning epsilon.')
+    parser.add_argument('--early_layers', type=int, default=8, help='early_step: number of protected layers.')
+    parser.add_argument('--early_sparsity', type=float, default=0.35, help='early_step: sparsity of the protected layers.')
+
     parser.add_argument("--eval_zero_shot", action="store_true")
     args = parser.parse_args()
 
@@ -85,6 +97,33 @@ def main():
     if "30b" in args.model or "65b" in args.model: # for 30b and 65b we use device_map to load onto multiple A6000 GPUs, thus the processing here.
         device = model.hf_device_map["lm_head"]
     print("use device ", device)
+
+    args.layer_ratios = None
+    args.matrix_ratios = None
+    if args.sparsity_ratio != 0 and args.layer_schedule == "file":
+        import json
+        assert args.prune_method in ("wanda", "sparsegpt"), "schedules are wired into wanda and sparsegpt only"
+        sched = json.load(open(args.schedule_file))
+        args.matrix_ratios = {"attn": sched["attn"], "mlp": sched["mlp"]}
+        print("attn sparsities: " + " ".join(f"{r:.2f}" for r in sched["attn"]))
+        print("mlp sparsities:  " + " ".join(f"{r:.2f}" for r in sched["mlp"]))
+        if args.save:
+            os.makedirs(args.save, exist_ok=True)
+            with open(os.path.join(args.save, "layer_ratios.json"), "w") as f:
+                json.dump({"schedule": "file", "source": args.schedule_file, **sched}, f, indent=1)
+    elif args.sparsity_ratio != 0 and args.layer_schedule != "uniform":
+        assert args.prune_method in ("wanda", "sparsegpt"), "layer schedules are wired into wanda and sparsegpt only"
+        import json
+        from lib.layer_schedule import compute
+        args.layer_ratios, info = compute(args.layer_schedule, model, tokenizer, device, args.sparsity_ratio,
+                                          nsamples=args.nsamples, seed=args.seed, owl_m=args.owl_m,
+                                          owl_lambda=args.owl_lambda, alpha_eps=args.alpha_eps,
+                                          early_layers=args.early_layers, early_sparsity=args.early_sparsity)
+        print(f"{args.layer_schedule} layer sparsities: " + " ".join(f"{r:.3f}" for r in args.layer_ratios))
+        if args.save:
+            os.makedirs(args.save, exist_ok=True)
+            with open(os.path.join(args.save, "layer_ratios.json"), "w") as f:
+                json.dump({"schedule": args.layer_schedule, "ratios": args.layer_ratios, **info}, f, indent=1)
 
     if args.sparsity_ratio != 0:
         print("pruning starts")

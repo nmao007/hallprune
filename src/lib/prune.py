@@ -47,6 +47,17 @@ def _catch_layer0_inputs(model, layers, batches, dev):
     layers[0] = layers[0].module
     return caught, kwargs_list
 
+def layer_sparsity(args, i, name=None):
+    """Sparsity for linear `name` in decoder layer i: args.matrix_ratios["attn"/"mlp"][i] when a per-matrix
+    schedule is set, else args.layer_ratios[i] when a per-layer one is (lib/layer_schedule.py), else the
+    uniform args.sparsity_ratio."""
+    mratios = getattr(args, 'matrix_ratios', None)
+    if mratios is not None and name is not None:
+        return float(mratios["attn" if name.startswith("self_attn") else "mlp"][i])
+    ratios = getattr(args, 'layer_ratios', None)
+    return float(ratios[i]) if ratios is not None else args.sparsity_ratio
+
+
 def find_layers(module, layers=[nn.Linear], name=''):
     """
     Recursively find the layers of a certain type in a module.
@@ -236,7 +247,7 @@ def prune_wanda(args, model, tokenizer, device=torch.device("cuda:0"), prune_n=0
                     print(f"alpha found {alpha} sparsity {cur_sparsity:.6f}")
                 else:
                     # unstructured pruning
-                    indices = sort_res[1][:,:int(W_metric.shape[1]*args.sparsity_ratio)]
+                    indices = sort_res[1][:,:int(W_metric.shape[1]*layer_sparsity(args, i, name))]
                     W_mask.scatter_(1, indices, True)
 
             subset[name].weight.data[W_mask] = 0  ## set weights to zero 
@@ -327,7 +338,7 @@ def prune_sparsegpt(args, model, tokenizer, dev, prune_n=0, prune_m=0):
             print(i, name)
             print('Pruning ...')
 
-            gpts[name].fasterprune(args.sparsity_ratio, prune_n=prune_n, prune_m=prune_m, percdamp=args.percdamp, blocksize=128)
+            gpts[name].fasterprune(layer_sparsity(args, i, name), prune_n=prune_n, prune_m=prune_m, percdamp=args.percdamp, blocksize=128)
             gpts[name].free()
 
         for j in range(args.nsamples):

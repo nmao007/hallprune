@@ -38,7 +38,8 @@ def load_recall_facts(tokenizer, n=4000, path=QUADS_FILE):
             fo = tokenizer(" " + q["false_obj"], add_special_tokens=False)["input_ids"]
             if t[0] == fo[0]:
                 continue
-            facts.append({"prompt": q["prompt"], "true_obj": q["true_obj"], "relation_id": q["relation_id"],
+            facts.append({"case_id": q["case_id"], "subject": q["subject"], "prompt": q["prompt"],
+                          "true_obj": q["true_obj"], "relation_id": q["relation_id"],
                           "target": t[0], "single_token": len(t) == 1})
             if len(facts) >= n:
                 break
