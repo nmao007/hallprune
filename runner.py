@@ -1044,3 +1044,62 @@ def damage_curves(pruned_id: str = "/out/wanda-pd0.01-llama-3.1-8b", levels: str
                       if f(by[(l, p, 0.6)]) > 1e-3 * (1 if key == "fact NLL" else 0.1)]
             print(f"  curvature {key}: median damage(70%)/damage(60%) = {np.median(ratios):.2f} "
                   f"(2.0 = linear) over {len(ratios)} groups")
+
+
+# Zero-shot suite (as in the Wanda/OWL papers) + MMLU, then closed-book QA in a different format from
+# CounterFact (free-text answers to questions, not single-token sentence completion).
+BENCH_SUITE = [
+    ("boolq,rte,hellaswag,winogrande,arc_easy,arc_challenge,openbookqa,mmlu", 0, None, "zeroshot"),
+    ("nq_open", 1, None, "nq_open"),
+    ("triviaqa", 1, 5000, "triviaqa"),
+]
+BENCH_MODELS = [
+    MODEL_ID,
+    "/out/wanda-pd0.01-llama-3.1-8b",
+    "/out/wanda-owl-pd0.01-llama-3.1-8b",
+    "/out/wanda-kpa2r10-pd0.01-llama-3.1-8b",
+]
+
+
+@app.function(
+    gpu="H100",
+    timeout=2 * 60 * 60,
+    secrets=[modal.Secret.from_name("huggingface")],
+    volumes={"/cache": hf_cache, "/out": out_vol},
+)
+def bench_eval(model_id: str, limit: int = 0) -> dict[str, bytes]:
+    """lm-eval on BENCH_SUITE. limit > 0 caps every task (smoke test). A failed group doesn't stop the rest."""
+    name = model_id.rstrip("/").split("/")[-1]
+    out_dir = Path(f"/out/results/{name}/bench_results" + (f"_limit{limit}" if limit else ""))
+    out_dir.mkdir(parents=True, exist_ok=True)
+    for tasks, shots, task_limit, sub in BENCH_SUITE:
+        cmd = ["lm_eval", "--model", "hf", "--model_args", f"pretrained={model_id},dtype=float16",
+               "--tasks", tasks, "--num_fewshot", str(shots), "--device", "cuda:0", "--batch_size", "auto",
+               "--output_path", str(out_dir / sub), "--seed", "0"]
+        lim = limit or task_limit
+        if lim:
+            cmd += ["--limit", str(lim)]
+        if sub != "zeroshot":
+            cmd += ["--log_samples"]  # keep generations to check exact-match scoring
+        print(f"\n{name}: {tasks} ({shots}-shot, limit {lim})", flush=True)
+        r = subprocess.run(cmd, cwd=REPO)
+        if r.returncode:
+            print(f"FAILED ({r.returncode}): {tasks}", flush=True)
+        out_vol.commit()
+    return {str(p.relative_to(out_dir.parent)): p.read_bytes() for p in out_dir.rglob("*") if p.is_file()}
+
+
+@app.local_entrypoint()
+def bench(model_ids: str = "", limit: int = 0):
+    """modal run runner.py::bench [--limit 10]   (models run in parallel containers)."""
+    ids = [m for m in model_ids.split(",") if m] or BENCH_MODELS
+    for model_id, files in zip(ids, bench_eval.map(ids, kwargs={"limit": limit}, return_exceptions=True)):
+        name = model_id.rstrip("/").split("/")[-1]
+        if isinstance(files, Exception):
+            print(f"{name}: FAILED {files!r}")
+            continue
+        for rel, data in files.items():
+            dest = Path("results") / name / rel
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(data)
+        print(f"{name}: saved {len(files)} files to results/{name}/")

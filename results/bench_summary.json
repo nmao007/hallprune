@@ -1,0 +1,53 @@
+{
+ "note": "lm-eval 0.4.13; zero-shot tasks + MMLU 0-shot (acc_norm for hellaswag/arc/openbookqa), nq_open and triviaqa 1-shot exact match (triviaqa first 5000). Paired kpa2r10 vs OWL: triviaqa 321 vs 210 (z 4.8), nq_open 96 vs 88 (z 0.6). Dense-known QA kept: triviaqa uni 57.4 owl 58.3 kpa 61.8; nq uni 41.4 owl 40.1 kpa 40.7.",
+ "scores": {
+  "dense": {
+   "triviaqa": 64.74,
+   "nq_open": 26.2,
+   "boolq": 85.41,
+   "rte": 74.37,
+   "hellaswag": 79.5,
+   "winogrande": 73.32,
+   "arc_easy": 79.76,
+   "arc_challenge": 55.97,
+   "openbookqa": 45.0,
+   "mmlu": 68.44
+  },
+  "uniform": {
+   "triviaqa": 40.8,
+   "nq_open": 13.63,
+   "boolq": 82.94,
+   "rte": 65.34,
+   "hellaswag": 70.48,
+   "winogrande": 71.74,
+   "arc_easy": 71.09,
+   "arc_challenge": 47.53,
+   "openbookqa": 39.2,
+   "mmlu": 55.58
+  },
+  "OWL": {
+   "triviaqa": 41.22,
+   "nq_open": 13.16,
+   "boolq": 82.72,
+   "rte": 65.34,
+   "hellaswag": 70.99,
+   "winogrande": 72.06,
+   "arc_easy": 72.69,
+   "arc_challenge": 48.63,
+   "openbookqa": 40.6,
+   "mmlu": 57.78
+  },
+  "kpa2r10": {
+   "triviaqa": 43.44,
+   "nq_open": 13.38,
+   "boolq": 83.09,
+   "rte": 69.31,
+   "hellaswag": 70.95,
+   "winogrande": 72.69,
+   "arc_easy": 73.06,
+   "arc_challenge": 48.89,
+   "openbookqa": 40.8,
+   "mmlu": 59.71
+  }
+ }
+}
