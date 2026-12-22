@@ -56,6 +56,8 @@ def eval_ppl_wikitext_train(model, trainloader, bs=1, device=None):
 
         # Forward pass through the model
         lm_logits = model(inputs).logits
+        if lm_logits.dtype == torch.bfloat16:  # too coarse for the loss
+            lm_logits = lm_logits.float()
 
         # Shift logits and labels for next token prediction
         shift_logits = lm_logits[:, :-1, :].contiguous()
@@ -105,6 +107,8 @@ def eval_ppl_wikitext(model, testenc, bs=1, device=None):
 
         # Forward pass through the model
         lm_logits = model(inputs).logits
+        if lm_logits.dtype == torch.bfloat16:  # too coarse for the loss
+            lm_logits = lm_logits.float()
 
         # Shift logits and labels for next token prediction
         shift_logits = lm_logits[:, :-1, :].contiguous()

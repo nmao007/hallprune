@@ -22,6 +22,19 @@ SIZES = {"attn": 41.9, "mlp": 176.2}  # Llama-3.1-8B decoder linears per layer, 
 KEYS = ("fact", "c4_loss", "wiki_loss")
 
 
+def group_sizes(config):
+    """SIZES for any Llama-style model (q/k/v/o and gate/up/down without bias), from its HF config."""
+    h = config.hidden_size
+    hd = getattr(config, "head_dim", None) or h // config.num_attention_heads
+    attn = 2 * h * hd * config.num_attention_heads + 2 * h * hd * config.num_key_value_heads
+    return {"attn": attn / 1e6, "mlp": 3 * h * config.intermediate_size / 1e6}
+
+
+def sweep_layers(sweep):
+    """Number of decoder layers covered by a damage sweep."""
+    return 1 + max(r["layer"] for r in sweep["rows"][1:])
+
+
 def _pav(slopes, weights):
     """Pool-adjacent-violators: the closest non-decreasing sequence (weighted least squares)."""
     blocks = [[s, w, 1] for s, w in zip(slopes, weights)]
@@ -38,12 +51,16 @@ def _pav(slopes, weights):
     return [s for s, _, n in blocks for _ in range(n)]
 
 
-def curves(sweep, fact_mask=None, n_layers=32):
-    """{(layer, part): {"x": breakpoints, key: values at breakpoints (relative to uniform)}}."""
+def curves(sweep, fact_mask=None, n_layers=None, fact_fn=None):
+    """{(layer, part): {"x": breakpoints, key: values at breakpoints (relative to uniform)}}.
+    fact_fn: if given, the fact objective of a row (a float) instead of its mean fact NLL over fact_mask."""
     rows = sweep["rows"]
+    n_layers = n_layers or sweep_layers(sweep)
     base = rows[0]
-    fm = np.ones(len(base["fact_nll"]), bool) if fact_mask is None else np.asarray(fact_mask)
-    bf = np.mean(np.array(base["fact_nll"])[fm])
+    if fact_fn is None:
+        fm = np.ones(len(base["fact_nll"]), bool) if fact_mask is None else np.asarray(fact_mask)
+        fact_fn = lambda r: float(np.mean(np.array(r["fact_nll"])[fm]))  # noqa: E731
+    bf = fact_fn(base)
     by = {(r["layer"], r["part"], r["s"]): r for r in rows[1:]}
     bs = {"attn": base.get("base_attn", [0.5] * n_layers), "mlp": base.get("base_mlp", [0.5] * n_layers)}
     out = {}
@@ -58,7 +75,7 @@ def curves(sweep, fact_mask=None, n_layers=32):
                     if s == b0:
                         ys.append(0.0)
                     elif k == "fact":
-                        ys.append(float(np.mean(np.array(by[(l, p, s)]["fact_nll"])[fm]) - bf))
+                        ys.append(fact_fn(by[(l, p, s)]) - bf)
                     else:
                         ys.append(by[(l, p, s)][k] - base[k])
                 c[k] = ys
@@ -77,11 +94,14 @@ def predict(cv, attn, mlp, over_factor=1.0):
     return tot
 
 
-def solve(cv, c4_target, wiki_target, lo=0.3, hi=0.7, over_factor=2.0, fixed=(), n_layers=32, radius=None):
+def solve(cv, c4_target, wiki_target, lo=0.3, hi=0.7, over_factor=2.0, fixed=(), n_layers=None, radius=None,
+          sizes=SIZES):
     """LP over segments. Returns (attn, mlp) sparsity lists. `fixed`: groups pinned at their base sparsity.
-    radius: if set, each group stays within base +- radius (and within [lo, hi])."""
+    radius: if set, each group stays within base +- radius (and within [lo, hi]).
+    sizes: weights per attention and MLP group (default Llama-3.1-8B; group_sizes() for other models)."""
+    n_layers = n_layers or 1 + max(l for l, _ in cv)
     groups = [(l, p) for l in range(n_layers) for p in ("attn", "mlp")]
-    w = np.array([SIZES[p] for _, p in groups])
+    w = np.array([sizes[p] for _, p in groups])
     var_g, var_len, cost = [], [], {k: [] for k in KEYS}
     base_val = {k: 0.0 for k in KEYS}   # value at s = lo, summed
     bounds = {}

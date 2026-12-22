@@ -13,10 +13,10 @@ print('transformers', version('transformers'))
 print('accelerate', version('accelerate'))
 print('# of gpus: ', torch.cuda.device_count())
 
-def get_llm(model_name, cache_dir="llm_weights"):
+def get_llm(model_name, cache_dir="llm_weights", dtype="float16"):
     model = AutoModelForCausalLM.from_pretrained(
         model_name, 
-        torch_dtype=torch.float16, 
+        torch_dtype=getattr(torch, dtype),
         cache_dir=cache_dir, 
         low_cpu_mem_usage=True, 
         device_map="auto"
@@ -35,6 +35,7 @@ def main():
     parser.add_argument("--prune_method", type=str, choices=["magnitude", "wanda", "sparsegpt", "hallprune", 
                         "ablate_mag_seq", "ablate_wanda_seq", "ablate_mag_iter", "ablate_wanda_iter", "search"])
     parser.add_argument("--cache_dir", default="llm_weights", type=str )
+    parser.add_argument('--dtype', default='float16', choices=['float16', 'bfloat16'], help='Weight precision (bfloat16 for Qwen3).')
     parser.add_argument('--use_variant', action="store_true", help="whether to use the wanda variant described in the appendix")
     parser.add_argument('--save', type=str, default=None, help='Path to save results.')
     parser.add_argument('--save_model', type=str, default=None, help='Path to save the pruned model.')
@@ -89,7 +90,7 @@ def main():
 
     model_name = args.model.split("/")[-1]
     print(f"loading llm model {args.model}")
-    model = get_llm(args.model, args.cache_dir)
+    model = get_llm(args.model, args.cache_dir, args.dtype)
     model.eval(); model.seqlen = 2048
     tokenizer = AutoTokenizer.from_pretrained(args.model, use_fast=False)
 

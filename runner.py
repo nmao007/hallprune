@@ -702,7 +702,7 @@ SCHEDULE_RUNS = [(m, s) for m in ("wanda", "sparsegpt") for s in ("owl", "alpha"
     secrets=[modal.Secret.from_name("huggingface")],
     volumes={"/cache": hf_cache, "/out": out_vol},
 )
-def schedule_eval(model_ids: list) -> list:
+def schedule_eval(model_ids: list, save: bool = False) -> list:
     """Lean eval, all models in one container: recall ranks on the 4,000 facts and held-out C4 loss (the
     same 64 x 256 docs as the C4 control), plus per-layer sparsity, perplexity from the pruning log and
     the schedule."""
@@ -734,7 +734,18 @@ def schedule_eval(model_ids: list) -> list:
                     "schedule": json.loads(Path(model_id, "layer_ratios.json").read_text())})
         del model
         torch.cuda.empty_cache()
+        if save:  # survive a dropped client: results on the volume, fetch with runner.py::fetch
+            d = Path("/out/results", out[-1]["name"], "diagnostics")
+            d.mkdir(parents=True, exist_ok=True)
+            (d / "schedule_eval.json").write_text(json.dumps(out[-1]))
+            out_vol.commit()
     return out
+
+
+@app.local_entrypoint()
+def schedule_eval_spawn(model_ids: str):
+    """modal run --detach runner.py::schedule_eval_spawn --model-ids /out/a,/out/b  (fire and forget)"""
+    print(schedule_eval.spawn([m for m in model_ids.split(",") if m], save=True).object_id)
 
 
 @app.local_entrypoint()
@@ -1063,16 +1074,20 @@ BENCH_MODELS = [
 
 @app.function(
     gpu="H100",
-    timeout=2 * 60 * 60,
+    timeout=40 * 60,  # spending cap: the full suite takes about 25 minutes on an 8B model
     secrets=[modal.Secret.from_name("huggingface")],
     volumes={"/cache": hf_cache, "/out": out_vol},
 )
-def bench_eval(model_id: str, limit: int = 0) -> dict[str, bytes]:
-    """lm-eval on BENCH_SUITE. limit > 0 caps every task (smoke test). A failed group doesn't stop the rest."""
+def bench_eval(model_id: str, limit: int = 0, only: str = "") -> dict[str, bytes]:
+    """lm-eval on BENCH_SUITE. limit > 0 caps every task (smoke test). only: comma list of suite names
+    (zeroshot, nq_open, triviaqa). A failed group doesn't stop the rest."""
     name = model_id.rstrip("/").split("/")[-1]
     out_dir = Path(f"/out/results/{name}/bench_results" + (f"_limit{limit}" if limit else ""))
     out_dir.mkdir(parents=True, exist_ok=True)
+    keep = set(only.split(",")) if only else None
     for tasks, shots, task_limit, sub in BENCH_SUITE:
+        if keep is not None and sub not in keep:
+            continue
         cmd = ["lm_eval", "--model", "hf", "--model_args", f"pretrained={model_id},dtype=float16",
                "--tasks", tasks, "--num_fewshot", str(shots), "--device", "cuda:0", "--batch_size", "auto",
                "--output_path", str(out_dir / sub), "--seed", "0"]
@@ -1090,10 +1105,10 @@ def bench_eval(model_id: str, limit: int = 0) -> dict[str, bytes]:
 
 
 @app.local_entrypoint()
-def bench(model_ids: str = "", limit: int = 0):
-    """modal run runner.py::bench [--limit 10]   (models run in parallel containers)."""
+def bench(model_ids: str = "", limit: int = 0, only: str = ""):
+    """modal run runner.py::bench [--limit 10] [--only nq_open,triviaqa]   (models run in parallel containers)."""
     ids = [m for m in model_ids.split(",") if m] or BENCH_MODELS
-    for model_id, files in zip(ids, bench_eval.map(ids, kwargs={"limit": limit}, return_exceptions=True)):
+    for model_id, files in zip(ids, bench_eval.map(ids, kwargs={"limit": limit, "only": only}, return_exceptions=True)):
         name = model_id.rstrip("/").split("/")[-1]
         if isinstance(files, Exception):
             print(f"{name}: FAILED {files!r}")
@@ -1103,3 +1118,472 @@ def bench(model_ids: str = "", limit: int = 0):
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest.write_bytes(data)
         print(f"{name}: saved {len(files)} files to results/{name}/")
+
+
+@app.function(
+    gpu="H100",
+    timeout=2 * 60 * 60,
+    secrets=[modal.Secret.from_name("huggingface")],
+    volumes={"/cache": hf_cache, "/out": out_vol},
+)
+def qa_sweep(pruned_id: str, fact_idx: list, offsets: list, n_trivia: int = 2000, n_nq: int = 3000,
+             limit_cfgs: int = 0) -> dict:
+    """Damage curves on closed-book QA (TriviaQA + NQ-open TRAIN questions the dense model answers), around a
+    Wanda model, at the same group offsets as damage_sweep. Scores only the QA answer NLL: the C4, WikiText
+    and CounterFact rows of the same base and offsets already exist (damage_curves.json). Also returns the
+    dense model's CounterFact NLL, to put both formats on the scale of the dense-to-base gap."""
+    import json
+    import sys
+    import time
+
+    import numpy as np
+    import torch
+    from transformers import AutoModelForCausalLM, AutoTokenizer
+
+    sys.path.append(f"{REPO}/src")
+    from lib.damage_curves import GroupSparsity, input_norms, sweep
+    from lib.data import get_loaders
+    from lib.qa_sets import answer_nll, dense_known, load_items
+    from lib.recall_sets import final_ranks, load_facts
+
+    dev = torch.device("cuda:0")
+    t0 = time.time()
+    tok = AutoTokenizer.from_pretrained(MODEL_ID, use_fast=False)
+    dense = AutoModelForCausalLM.from_pretrained(MODEL_ID, torch_dtype=torch.float16).to(dev).eval()
+    items = load_items("triviaqa", n_trivia, seed=0) + load_items("nq_open", n_nq, seed=0)
+    kept = dense_known(dense, tok, items, dev)
+    by = {t: [it for it in kept if it["task"] == t] for t in ("triviaqa", "nq_open")}
+    print({t: f"{len(v)} / {n}" for (t, v), n in zip(by.items(), (n_trivia, n_nq))},
+          f"dense-known ({time.time() - t0:.0f}s)", flush=True)
+    facts = load_facts(f"{REPO}/data/truth/recall_facts.jsonl")
+    _, p = final_ranks(dense, tok, [facts[i] for i in fact_idx], dev)
+    dense_fact_nll = (-np.log(np.clip(p, 1e-12, None))).round(4).tolist()
+
+    pruned = AutoModelForCausalLM.from_pretrained(pruned_id, torch_dtype=torch.float16).to(dev).eval()
+    pruned.seqlen = 2048
+    calib, _ = get_loaders("c4", nsamples=128, seed=0, seqlen=2048, tokenizer=tok)
+    norms = input_norms(pruned, calib, dev)
+    sc = json.loads(Path(pruned_id, "layer_ratios.json").read_text())
+    base = {"attn": sc["attn"], "mlp": sc["mlp"]} if "attn" in sc else {"attn": sc["ratios"], "mlp": sc["ratios"]}
+
+    def score(model):
+        return {f"{t}_nll": [round(v, 4) for v in answer_nll(model, tok, [it["prompt"] for it in v],
+                                                              [it["answer"] for it in v], dev)]
+                for t, v in by.items()}
+
+    n_layers = 2 if limit_cfgs else 32
+    rows = sweep(pruned, dense, tok, None, None, None, dev, norms, base=base, offsets=tuple(offsets),
+                 score_fn=score, n_layers=n_layers)
+    res = {"items": [{k: it[k] for k in ("task", "question", "aliases", "answer", "dense_nll")} for it in kept],
+           "dense_fact_nll": dense_fact_nll, "rows": rows, "fact_idx": fact_idx}
+    # also on the volume, so a detached run survives the local client disconnecting
+    name = pruned_id.rstrip("/").split("/")[-1]
+    out = Path(f"/out/results/{name}/diagnostics/qa_damage_curves{'_smoke' if limit_cfgs else ''}.json")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(res))
+    out_vol.commit()
+    return res
+
+
+@app.local_entrypoint()
+def qa_curves(pruned_id: str = "/out/wanda-owl-pd0.01-llama-3.1-8b", offsets: str = "-0.2,0.1,0.2",
+              n_trivia: int = 2000, n_nq: int = 3000, smoke: bool = False):
+    """QA damage curves around a Wanda model; writes results/<pruned>/diagnostics/qa_damage_curves.json.
+    --smoke: 200 + 300 questions, layers 0-1 only."""
+    import json
+
+    name = pruned_id.rstrip("/").split("/")[-1]
+    d = json.loads((Path("results") / name / "diagnostics" / "damage_curves.json").read_text())
+    if smoke:
+        n_trivia, n_nq = 200, 300
+    res = qa_sweep.remote(pruned_id, d["fact_idx"], [float(o) for o in offsets.split(",")], n_trivia, n_nq,
+                          limit_cfgs=int(smoke))
+    res["fact_idx"] = d["fact_idx"]
+    out = Path("results") / name / "diagnostics" / ("qa_damage_curves_smoke.json" if smoke else "qa_damage_curves.json")
+    out.write_text(json.dumps(res))
+    print(f"wrote {out}: {len(res['items'])} QA items, {len(res['rows'])} rows")
+
+
+@app.local_entrypoint()
+def qa_curves_spawn(pruned_id: str = "/out/wanda-owl-pd0.01-llama-3.1-8b", offsets: str = "-0.2,0.1,0.2",
+                    n_trivia: int = 2000, n_nq: int = 4000):
+    """Fire-and-forget qa_sweep: run with `modal run --detach`. The result lands on the volume at
+    results/<pruned>/diagnostics/qa_damage_curves.json; fetch it with `modal volume get`."""
+    import json
+
+    name = pruned_id.rstrip("/").split("/")[-1]
+    d = json.loads((Path("results") / name / "diagnostics" / "damage_curves.json").read_text())
+    call = qa_sweep.spawn(pruned_id, d["fact_idx"], [float(o) for o in offsets.split(",")], n_trivia, n_nq)
+    print(f"spawned {call.object_id}")
+
+
+@app.function(
+    gpu="H100",
+    timeout=3 * 60 * 60,
+    secrets=[modal.Secret.from_name("huggingface")],
+    volumes={"/cache": hf_cache, "/out": out_vol},
+)
+def kpa_iterate(sweep0: dict, budget: dict, rounds: int = 5, tag: str = "kpaU", min_gain: float = 0.02) -> None:
+    """Knowledge-priced allocation iterated from uniform (src/lib/kpa_iterate.py), all rounds in one container.
+    Round k: LP on the curves around round k-1's model -> prune from dense -> eval -> sweep around the new model.
+    Every artifact goes to /out/results/<run>/diagnostics, and finished steps are skipped on a restart.
+    Stops early when the LP predicts less than `min_gain` nats of fact NLL and the loss budget is already met."""
+    import gc
+    import json
+    import sys
+    import time
+
+    import numpy as np
+    import torch
+    from transformers import AutoModelForCausalLM, AutoTokenizer
+
+    sys.path.append(f"{REPO}/src")
+    from lib.damage_curves import input_norms, sweep
+    from lib.data import get_loaders
+    from lib.kpa_iterate import RADII, next_schedule
+    from lib.layer_outputs import c4_validation_batches
+    from lib.recall_sets import load_facts
+
+    dev, t0 = torch.device("cuda:0"), time.time()
+    say = lambda m: print(f"[{(time.time() - t0) / 60:.1f} min] {m}", flush=True)  # noqa: E731
+    facts_all = load_facts(f"{REPO}/data/truth/recall_facts.jsonl")
+    idx = sweep0["fact_idx"]
+    facts = [facts_all[i] for i in idx]
+    fit = np.array([f["split"] == "fit" for f in facts])
+    tok = AutoTokenizer.from_pretrained(MODEL_ID, use_fast=False)
+    c4_docs = c4_validation_batches(tok, n_docs=64, seqlen=256)
+    wiki_docs = torch.cat([x for x, _ in get_loaders("wikitext2", nsamples=32, seed=1, seqlen=1024, tokenizer=tok)[0]])
+    calib = dense = None
+    sw = sweep0
+    for k in range(1, rounds + 1):
+        name = f"wanda-{tag}{k}-pd0.01-llama-3.1-8b"
+        out_dir, d = Path("/out", name), Path("/out/results", name, "diagnostics")
+        d.mkdir(parents=True, exist_ok=True)
+        sf = Path("/out/results/schedules", f"{tag}{k}.json")
+        sf.parent.mkdir(parents=True, exist_ok=True)
+        if not sf.exists():
+            # x2 on over-pruning only for curves around uniform, as in the earlier round 1
+            attn, mlp, info = next_schedule(sw, fit, budget, RADII[min(k, len(RADII)) - 1], 2.0 if k == 1 else 1.0)
+            say(f"round {k} LP: {json.dumps(info)}")
+            b = sw["rows"][0]
+            if k > 1 and info["predicted"]["fact"] > -min_gain and all(v > -5e-4 for v in info["needed"].values()):
+                say(f"converged before round {k}: predicted gain below {min_gain} nats, budget met")
+                break
+            sf.write_text(json.dumps({"method": f"knowledge-priced allocation iterated from uniform, round {k}",
+                                      "base": "wanda" if k == 1 else f"{tag}{k - 1}", "budget": budget,
+                                      "base_losses": {x: b[x] for x in ("c4_loss", "wiki_loss")}, **info,
+                                      "attn": attn, "mlp": mlp}, indent=1))
+            out_vol.commit()
+        done = out_dir / "log_wanda.txt"
+        if not (done.exists() and (out_dir / "PRUNED").exists()):
+            prune.local(prune_method="wanda", layer_schedule="file", schedule_file=str(sf), upload=False)
+            (out_dir / "PRUNED").write_text("ok")
+            out_vol.commit()
+            say(f"round {k} pruned: {done.read_text().splitlines()[-1]}")
+        if not (d / "schedule_eval.json").exists():
+            r = schedule_eval.local([str(out_dir)], save=True)[0]
+            ok = np.array(r["ranks"])[idx] == 0
+            say(f"round {k} eval: recall {ok.mean():.4f} (test subjects {ok[~fit].mean():.4f})  "
+                f"C4 {r['c4_loss']:.4f}  wiki ppl {r['wikitext_ppl']:.3f}")
+            gc.collect()
+            torch.cuda.empty_cache()
+        if k == rounds:
+            break
+        if not (d / "damage_curves.json").exists():
+            if calib is None:
+                calib, _ = get_loaders("c4", nsamples=128, seed=0, seqlen=2048, tokenizer=tok)
+            dense = AutoModelForCausalLM.from_pretrained(MODEL_ID, torch_dtype=torch.float16).to(dev).eval()
+            pruned = AutoModelForCausalLM.from_pretrained(str(out_dir), torch_dtype=torch.float16).to(dev).eval()
+            pruned.seqlen = 2048
+            sc = json.loads(sf.read_text())
+            rad = RADII[min(k + 1, len(RADII)) - 1]  # measure exactly at the next round's trust boundary
+            rows = sweep(pruned, dense, tok, facts, c4_docs, wiki_docs, dev, input_norms(pruned, calib, dev),
+                         base={"attn": sc["attn"], "mlp": sc["mlp"]}, offsets=(-rad, rad))
+            (d / "damage_curves.json").write_text(json.dumps({"fact_idx": idx, "rows": rows}))
+            out_vol.commit()
+            del dense, pruned
+            gc.collect()
+            torch.cuda.empty_cache()
+            b = rows[0]
+            say(f"round {k} curves: base fact NLL fit {np.mean(np.array(b['fact_nll'])[fit]):.4f} "
+                f"C4 {b['c4_loss']:.4f} wiki-train {b['wiki_loss']:.4f}")
+        sw = json.loads((d / "damage_curves.json").read_text())
+    say("done")
+
+
+@app.local_entrypoint()
+def kpa_iterate_spawn(rounds: int = 5, tag: str = "kpaU"):
+    """Fire and forget; safe to close the laptop:
+
+        modal run --detach runner.py::kpa_iterate_spawn
+    """
+    import json
+
+    load = lambda n: json.loads((Path("results") / n / "diagnostics" / "damage_curves.json").read_text())  # noqa: E731
+    sweep0 = load("wanda-pd0.01-llama-3.1-8b")
+    owl = load("wanda-owl-pd0.01-llama-3.1-8b")["rows"][0]
+    budget = {k: owl[k] for k in ("c4_loss", "wiki_loss")}  # the loss level to match, not a starting point
+    print(f"budget {budget}; spawned {kpa_iterate.spawn(sweep0, budget, rounds, tag).object_id}")
+
+
+@app.function(
+    gpu="H100",
+    timeout=60 * 60,
+    secrets=[modal.Secret.from_name("huggingface")],
+    volumes={"/cache": hf_cache, "/out": out_vol},
+)
+def kpa_match(budget: dict, margins: list, base: str = "kpaU4", recheck: list = ()) -> None:
+    """Matched-perplexity points for the from-uniform iteration: one more LP step (+-0.05) around `base` with
+    the loss budget tightened by each margin (nats), then prune + eval. `recheck`: models already on the
+    volume whose recall, C4 loss and WikiText-2 perplexity are measured again in the current image."""
+    import json
+    import sys
+
+    import numpy as np
+    import torch
+    from transformers import AutoModelForCausalLM, AutoTokenizer
+
+    sys.path.append(f"{REPO}/src")
+    from lib.eval import eval_ppl
+    from lib.kpa_iterate import next_schedule
+    from lib.recall_sets import load_facts
+
+    dev = torch.device("cuda:0")
+    tok = AutoTokenizer.from_pretrained(MODEL_ID, use_fast=False)
+    again = {}
+    for m in recheck:
+        r = schedule_eval.local([f"/out/{m}"])[0] if Path("/out", m, "layer_ratios.json").exists() else {}
+        model = AutoModelForCausalLM.from_pretrained(f"/out/{m}", torch_dtype=torch.float16).to(dev).eval()
+        model.seqlen = 2048
+        again[m] = {"ppl_logged": r.get("wikitext_ppl"), "ppl_now": float(eval_ppl(None, model, tok, dev)),
+                    "c4_loss": r.get("c4_loss"), "ranks": r.get("ranks")}
+        print("recheck", m, {k: v for k, v in again[m].items() if k != "ranks"}, flush=True)
+        del model
+        torch.cuda.empty_cache()
+        Path("/out/results/recheck.json").write_text(json.dumps(again))
+        out_vol.commit()
+    sw = json.loads(Path(f"/out/results/wanda-{base}-pd0.01-llama-3.1-8b/diagnostics/damage_curves.json").read_text())
+    facts = load_facts(f"{REPO}/data/truth/recall_facts.jsonl")
+    fit = np.array([facts[i]["split"] == "fit" for i in sw["fact_idx"]])
+    for mg in margins:
+        attn, mlp, info = next_schedule(sw, fit, {k: v - mg for k, v in budget.items()}, 0.05, 1.0)
+        sf = Path("/out/results/schedules", f"{base}m{round(mg * 1000)}.json")
+        sf.write_text(json.dumps({"method": f"one LP step around {base}, loss budget tightened by {mg} nats",
+                                  "base": base, "budget": budget, "margin": mg, **info, "attn": attn, "mlp": mlp}, indent=1))
+        prune.local(prune_method="wanda", layer_schedule="file", schedule_file=str(sf), upload=False)
+        r = schedule_eval.local([f"/out/wanda-{sf.stem}-pd0.01-llama-3.1-8b"], save=True)[0]
+        print(f"margin {mg}: C4 {r['c4_loss']:.4f} ppl {r['wikitext_ppl']:.3f}", flush=True)
+        torch.cuda.empty_cache()
+    print("match done", flush=True)
+
+
+@app.local_entrypoint()
+def kpa_match_spawn(margins: str = "0.004,0.008,0.012", base: str = "kpaU4"):
+    """modal run --detach runner.py::kpa_match_spawn"""
+    import json
+
+    p = Path("results/wanda-owl-pd0.01-llama-3.1-8b/diagnostics/damage_curves.json")
+    owl = json.loads(p.read_text())["rows"][0]
+    c = kpa_match.spawn({k: owl[k] for k in ("c4_loss", "wiki_loss")}, [float(m) for m in margins.split(",")], base,
+                        [f"wanda-{t}pd0.01-llama-3.1-8b" for t in ("", "owl-", "kpa2r10-")])
+    print(f"spawned {c.object_id}")
+
+
+@app.function(
+    gpu="H100",
+    timeout=45 * 60,  # spending cap; finished steps are skipped on a rerun
+    secrets=[modal.Secret.from_name("huggingface")],
+    volumes={"/cache": hf_cache, "/out": out_vol},
+)
+def kpa_mixed(sweep0: dict, budget: dict, max_ppl: float, rounds: int = 4, tag: str = "kpaM",
+              margins: tuple = (0, 4, 8, 12, 16, 20), n_trivia: int = 2000, n_nq: int = 4000) -> dict:
+    """kpa_iterate with a mixed-format fact objective: CounterFact (fit subjects), TriviaQA-train and
+    NQ-train answer NLL, each divided by its own uniform-to-dense gap (fixed over rounds), equal weights.
+    After `rounds` rounds, one more step around the last round with the loss budget tightened by each margin
+    (thousandths of a nat) in turn, stopping at the first with WikiText-2 perplexity <= max_ppl. That model is
+    the final one (chosen before any benchmark is run) and its benchmarks are spawned here.
+    Finished steps are on the volume and skipped on a restart."""
+    import gc
+    import json
+    import sys
+    import time
+
+    import numpy as np
+    import torch
+    from transformers import AutoModelForCausalLM, AutoTokenizer
+
+    sys.path.append(f"{REPO}/src")
+    from lib.allocate import curves, predict
+    from lib.damage_curves import input_norms, sweep
+    from lib.data import get_loaders
+    from lib.kpa_iterate import QA_TASKS, RADII, merge_qa, mixed_fact_fn, next_schedule, source_means
+    from lib.layer_outputs import c4_validation_batches
+    from lib.qa_sets import answer_nll, dense_known, load_items
+    from lib.recall_sets import final_ranks, load_facts
+    from lib.weight_mix import c4_loss
+
+    dev, t0 = torch.device("cuda:0"), time.time()
+    say = lambda m: print(f"[{(time.time() - t0) / 60:.1f} min] {m}", flush=True)  # noqa: E731
+    facts_all = load_facts(f"{REPO}/data/truth/recall_facts.jsonl")
+    idx = sweep0["fact_idx"]
+    facts = [facts_all[i] for i in idx]
+    fit = np.array([f["split"] == "fit" for f in facts])
+    tok = AutoTokenizer.from_pretrained(MODEL_ID, use_fast=False)
+    c4_docs = c4_validation_batches(tok, n_docs=64, seqlen=256)
+    wiki_docs = torch.cat([x for x, _ in get_loaders("wikitext2", nsamples=32, seed=1, seqlen=1024, tokenizer=tok)[0]])
+    calib, _ = get_loaders("c4", nsamples=128, seed=0, seqlen=2048, tokenizer=tok)
+    load = lambda m: AutoModelForCausalLM.from_pretrained(m, torch_dtype=torch.float16).to(dev).eval()  # noqa: E731
+
+    def free():
+        gc.collect()
+        torch.cuda.empty_cache()
+
+    def qa_scores(model):
+        return {f"{t}_nll": [round(v, 4) for v in answer_nll(model, tok, [it["prompt"] for it in by[t]],
+                                                              [it["answer"] for it in by[t]], dev)] for t in QA_TASKS}
+
+    # QA curves around uniform, at the levels of the existing CounterFact/C4/WikiText sweep
+    uni = "wanda-pd0.01-llama-3.1-8b"
+    qf = Path("/out/results", uni, "diagnostics", "qa_damage_curves.json")
+    if qf.exists():
+        qa = json.loads(qf.read_text())
+        by = {t: [it for it in qa["items"] if it["task"] == t] for t in QA_TASKS}
+    else:
+        dense = load(MODEL_ID)
+        kept = dense_known(dense, tok, load_items("triviaqa", n_trivia, seed=0) + load_items("nq_open", n_nq, seed=0), dev)
+        by = {t: [it for it in kept if it["task"] == t] for t in QA_TASKS}
+        say(f"dense-known QA items: { {t: len(v) for t, v in by.items()} }")
+        _, p = final_ranks(dense, tok, facts, dev)
+        pruned = load(f"/out/{uni}")
+        pruned.seqlen = 2048
+        # the existing uniform curves must still hold in this image
+        _, pu = final_ranks(pruned, tok, facts, dev)
+        now = (float(np.mean(-np.log(np.clip(pu, 1e-12, None)))), c4_loss(pruned, c4_docs, dev))
+        ref = (float(np.mean(sweep0["rows"][0]["fact_nll"])), sweep0["rows"][0]["c4_loss"])
+        say(f"uniform fact NLL, C4 loss: now {now}, in the saved sweep {ref}")
+        assert max(abs(a - b) for a, b in zip(now, ref)) < 0.01, "uniform model no longer matches its saved curves"
+        levels = tuple(sorted({r["s"] for r in sweep0["rows"][1:]}))
+        rows = sweep(pruned, dense, tok, None, None, None, dev, input_norms(pruned, calib, dev), levels=levels,
+                     score_fn=qa_scores)
+        qa = {"items": kept, "dense_fact_nll": (-np.log(np.clip(p, 1e-12, None))).round(4).tolist(),
+              "rows": rows, "fact_idx": idx}
+        qf.parent.mkdir(parents=True, exist_ok=True)
+        qf.write_text(json.dumps(qa))
+        out_vol.commit()
+        del dense, pruned
+        free()
+        say("QA curves around uniform done")
+    sw = merge_qa(sweep0, qa["rows"])
+    dense_nll = {"cf": float(np.mean(np.array(qa["dense_fact_nll"])[fit])),
+                 **{t: float(np.mean([it["dense_nll"] for it in by[t]])) for t in QA_TASKS}}
+    gap = {s: v - dense_nll[s] for s, v in source_means(sw["rows"][0], fit).items()}
+    say(f"uniform-to-dense gap per source: {gap}")
+    assert min(gap.values()) > 0
+    fact_fn = mixed_fact_fn(fit, gap)
+    status = lambda r: " ".join(f"{s} {(v - dense_nll[s]) / gap[s]:.3f}" for s, v in source_means(r, fit).items())  # noqa: E731
+
+    steps = [(f"{tag}{k}", k, 0) for k in range(1, rounds + 1)] + [(f"{tag}{rounds}m{m}", rounds + 1, m) for m in margins]
+    evals, final = {}, None
+    for stem, k, mg in steps:
+        name = f"wanda-{stem}-pd0.01-llama-3.1-8b"
+        out_dir, d = Path("/out", name), Path("/out/results", name, "diagnostics")
+        d.mkdir(parents=True, exist_ok=True)
+        sf = Path("/out/results/schedules", f"{stem}.json")
+        sf.parent.mkdir(parents=True, exist_ok=True)
+        if not sf.exists():
+            attn, mlp, info = next_schedule(sw, None, {x: v - mg / 1000 for x, v in budget.items()},
+                                            RADII[min(k, len(RADII)) - 1], 2.0 if k == 1 else 1.0, fact_fn=fact_fn)
+            info["predicted_by_source"] = {
+                s: predict(curves(sw, fact_fn=lambda r, s=s: source_means(r, fit)[s] / gap[s]), attn, mlp)["fact"] for s in gap}
+            say(f"{stem} LP: {json.dumps(info)}")
+            sf.write_text(json.dumps({"method": f"knowledge-priced allocation, mixed formats, iterated from uniform: {stem}",
+                                      "base": "wanda" if k == 1 else f"{tag}{k - 1}", "budget": budget, "margin": mg / 1000,
+                                      "gap": gap, "base_share_of_gap": {s: (v - dense_nll[s]) / gap[s] for s, v in
+                                                                        source_means(sw["rows"][0], fit).items()},
+                                      **info, "attn": attn, "mlp": mlp}, indent=1))
+            out_vol.commit()
+        if not (out_dir / "PRUNED").exists():
+            prune.local(prune_method="wanda", layer_schedule="file", schedule_file=str(sf), upload=False)
+            (out_dir / "PRUNED").write_text("ok")
+            out_vol.commit()
+        if not (d / "schedule_eval.json").exists():
+            schedule_eval.local([str(out_dir)], save=True)
+            free()
+        r = evals[stem] = json.loads((d / "schedule_eval.json").read_text())
+        ok = np.array(r["ranks"])[idx] == 0
+        say(f"{stem} eval: recall {ok.mean():.4f} (test subjects {ok[~fit].mean():.4f})  C4 {r['c4_loss']:.4f}  "
+            f"wiki ppl {r['wikitext_ppl']:.3f}")
+        if k > rounds:
+            final = stem
+            if r["wikitext_ppl"] <= max_ppl:
+                break
+            continue
+        cf = d / "damage_curves.json"
+        if not cf.exists():
+            dense, pruned = load(MODEL_ID), load(str(out_dir))
+            pruned.seqlen = 2048
+            sc = json.loads(sf.read_text())
+            rad = RADII[min(k + 1, len(RADII)) - 1]  # measure exactly at the next step's trust boundary
+            rows = sweep(pruned, dense, tok, facts, c4_docs, wiki_docs, dev, input_norms(pruned, calib, dev),
+                         base={"attn": sc["attn"], "mlp": sc["mlp"]}, offsets=(-rad, rad), extra_fn=qa_scores)
+            cf.write_text(json.dumps({"fact_idx": idx, "rows": rows}))
+            out_vol.commit()
+            del dense, pruned
+            free()
+        sw = json.loads(cf.read_text())
+        b = sw["rows"][0]
+        say(f"{stem} curves: share of uniform gap left: {status(b)}  C4 {b['c4_loss']:.4f} wiki-train {b['wiki_loss']:.4f}")
+    matched = evals[final]["wikitext_ppl"] <= max_ppl
+    say(f"final {final}, perplexity {evals[final]['wikitext_ppl']:.3f}, at or below {max_ppl}: {matched}")
+    out_vol.commit()
+    # all suites one after another in one container, so the run never needs more than one GPU for long
+    calls = {"all": bench_eval.spawn(f"/out/wanda-{final}-pd0.01-llama-3.1-8b").object_id}
+    return {"final": final, "matched": matched, "bench_calls": calls, "evals": evals,
+            "schedules": {s: json.loads(Path("/out/results/schedules", f"{s}.json").read_text()) for s in evals}}
+
+
+@app.local_entrypoint()
+def kpa_mixed_run(rounds: int = 4, tag: str = "kpaM"):
+    """Mixed-format rounds from uniform, then benchmarks of the final model; saves everything locally.
+
+        modal run --detach runner.py::kpa_mixed_run      # keeps running if the client disconnects
+    """
+    import json
+
+    load = lambda n: json.loads((Path("results") / n / "diagnostics" / "damage_curves.json").read_text())  # noqa: E731
+    owl = load("wanda-owl-pd0.01-llama-3.1-8b")["rows"][0]
+    owl_ppl = next(r["wikitext_ppl"] for r in json.loads(Path("results/layer_schedules.json").read_text())
+                   if r["name"] == "wanda-owl-pd0.01-llama-3.1-8b")
+    res = kpa_mixed.remote(load("wanda-pd0.01-llama-3.1-8b"), {k: owl[k] for k in ("c4_loss", "wiki_loss")}, owl_ppl,
+                           rounds, tag)
+    for stem, e in res["evals"].items():
+        out = Path("results") / f"wanda-{stem}-pd0.01-llama-3.1-8b" / "diagnostics" / "schedule_eval.json"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps(e))
+        Path("data/schedules", f"{stem}.json").write_text(json.dumps(res["schedules"][stem], indent=1))
+    print(f"final {res['final']} (perplexity matched: {res['matched']}); benchmarks {res['bench_calls']}")
+    name = f"wanda-{res['final']}-pd0.01-llama-3.1-8b"
+    for suite, cid in res["bench_calls"].items():
+        files = modal.FunctionCall.from_id(cid).get()
+        for rel, data in files.items():
+            dest = Path("results") / name / rel
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(data)
+        print(f"{name}: {suite} saved")
+
+
+@app.function(cpu=1, timeout=600, volumes={"/out": out_vol})
+def read_out(path: str) -> bytes:
+    """Gzipped bytes of a file on the output volume (avoids the blob-store download path)."""
+    import gzip
+    out_vol.reload()
+    return gzip.compress(open(path, "rb").read(), 9)
+
+
+@app.local_entrypoint()
+def fetch(path: str, dest: str):
+    import gzip
+    data = gzip.decompress(read_out.remote(path))
+    Path(dest).parent.mkdir(parents=True, exist_ok=True)
+    Path(dest).write_bytes(data)
+    print(f"wrote {dest} ({len(data)} bytes)")

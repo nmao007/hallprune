@@ -77,19 +77,26 @@ class GroupSparsity:
 
 
 def sweep(pruned, dense, tokenizer, facts, c4_docs, wiki_docs, dev, norms, levels=(0.3, 0.6, 0.7),
-          n_layers=32, log=print, base=None, offsets=None):
+          n_layers=32, log=print, base=None, offsets=None, score_fn=None, extra_fn=None,
+          shard=(0, 1)):
     """Rows: base model + one per (layer, part, level), each with per-fact NLL, C4 loss, wiki loss.
 
     base: {"attn": [...], "mlp": [...]} sparsity of each group in the pruned model (default 0.5 everywhere).
     offsets: if given, each group is moved to base + offset instead of the absolute `levels`.
+    score_fn: if given, called with the pruned model at each point instead of the default scores; returns a dict.
+    extra_fn: like score_fn, but its scores are added to the default ones.
+    shard: (i, n) measures only every n-th setting starting at i, to split a sweep over containers (merge_shards).
     """
     from .recall_sets import final_ranks
     from .weight_mix import c4_loss
 
     def score():
+        if score_fn is not None:
+            return score_fn(pruned)
         _, p = final_ranks(pruned, tokenizer, facts, dev)
         return {"fact_nll": (-np.log(np.clip(p, 1e-12, None))).round(4).tolist(),
-                "c4_loss": c4_loss(pruned, c4_docs, dev), "wiki_loss": c4_loss(pruned, wiki_docs, dev, batch_size=4)}
+                "c4_loss": c4_loss(pruned, c4_docs, dev), "wiki_loss": c4_loss(pruned, wiki_docs, dev, batch_size=4),
+                **(extra_fn(pruned) if extra_fn else {})}
 
     gs = GroupSparsity(pruned, dense, norms)
     rows = [dict(layer=None, part=None, s=0.5, **score())]
@@ -100,6 +107,7 @@ def sweep(pruned, dense, tokenizer, facts, c4_docs, wiki_docs, dev, norms, level
                 for p in ("attn", "mlp") for o in offsets]
     else:
         cfgs = [(l, p, s) for l in range(n_layers) for p in ("attn", "mlp") for s in levels]
+    cfgs = cfgs[shard[0]::shard[1]]
     rows[0].update(base_attn=base["attn"], base_mlp=base["mlp"])
     for i, (l, p, s) in enumerate(cfgs):
         gs.apply(l, p, s)
@@ -109,6 +117,19 @@ def sweep(pruned, dense, tokenizer, facts, c4_docs, wiki_docs, dev, norms, level
             gs.reset()
         if i % 16 == 0:
             r = rows[-1]
-            log(f"  [{i + 1}/{len(cfgs)}] L{l} {p} s={s}: fact NLL {np.mean(r['fact_nll']):.3f} "
-                f"c4 {r['c4_loss']:.4f} wiki {r['wiki_loss']:.4f} ({time.time() - t0:.0f}s)")
+            vals = " ".join(f"{k} {np.mean(v):.4f}" for k, v in r.items() if k not in ("layer", "part", "s"))
+            log(f"  [{i + 1}/{len(cfgs)}] L{l} {p} s={s}: {vals} ({time.time() - t0:.0f}s)")
     return rows
+
+
+def merge_shards(shards, tol=0.005):
+    """Rows of one sweep measured in shards, in the order a single container would give. Every shard scores
+    the base model itself; they must agree, or the shards aren't comparable."""
+    base = shards[0][0]
+    for rows in shards[1:]:
+        for k, v in base.items():
+            if k.endswith(("_nll", "_loss")):
+                assert abs(np.mean(v) - np.mean(rows[0][k])) < tol, f"shards disagree on the base model's {k}"
+    rest = sorted((r for rows in shards for r in rows[1:]), key=lambda r: (r["layer"], r["part"], r["s"]))
+    assert len({(r["layer"], r["part"], r["s"]) for r in rest}) == len(rest), "duplicate settings across shards"
+    return [base] + rest

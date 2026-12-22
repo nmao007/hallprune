@@ -1,53 +1,92 @@
 {
- "note": "lm-eval 0.4.13; zero-shot tasks + MMLU 0-shot (acc_norm for hellaswag/arc/openbookqa), nq_open and triviaqa 1-shot exact match (triviaqa first 5000). Paired kpa2r10 vs OWL: triviaqa 321 vs 210 (z 4.8), nq_open 96 vs 88 (z 0.6). Dense-known QA kept: triviaqa uni 57.4 owl 58.3 kpa 61.8; nq uni 41.4 owl 40.1 kpa 40.7.",
- "scores": {
-  "dense": {
-   "triviaqa": 64.74,
-   "nq_open": 26.2,
-   "boolq": 85.41,
-   "rte": 74.37,
-   "hellaswag": 79.5,
-   "winogrande": 73.32,
-   "arc_easy": 79.76,
-   "arc_challenge": 55.97,
-   "openbookqa": 45.0,
-   "mmlu": 68.44
+  "note": "lm-eval 0.4.13; zero-shot tasks + MMLU 0-shot (acc_norm for hellaswag/arc/openbookqa), nq_open and triviaqa 1-shot exact match (triviaqa first 5000). Paired kpa2r10 vs OWL: triviaqa 321 vs 210 (z 4.8), nq_open 96 vs 88 (z 0.6). Dense-known QA kept: triviaqa uni 57.4 owl 58.3 kpa 61.8; nq uni 41.4 owl 40.1 kpa 40.7.",
+  "scores": {
+    "dense": {
+      "triviaqa": 64.74,
+      "nq_open": 26.2,
+      "boolq": 85.41,
+      "rte": 74.37,
+      "hellaswag": 79.5,
+      "winogrande": 73.32,
+      "arc_easy": 79.76,
+      "arc_challenge": 55.97,
+      "openbookqa": 45.0,
+      "mmlu": 68.44
+    },
+    "uniform": {
+      "triviaqa": 40.8,
+      "nq_open": 13.63,
+      "boolq": 82.94,
+      "rte": 65.34,
+      "hellaswag": 70.48,
+      "winogrande": 71.74,
+      "arc_easy": 71.09,
+      "arc_challenge": 47.53,
+      "openbookqa": 39.2,
+      "mmlu": 55.58
+    },
+    "OWL": {
+      "triviaqa": 41.22,
+      "nq_open": 13.16,
+      "boolq": 82.72,
+      "rte": 65.34,
+      "hellaswag": 70.99,
+      "winogrande": 72.06,
+      "arc_easy": 72.69,
+      "arc_challenge": 48.63,
+      "openbookqa": 40.6,
+      "mmlu": 57.78
+    },
+    "kpa2r10": {
+      "triviaqa": 43.44,
+      "nq_open": 13.38,
+      "boolq": 83.09,
+      "rte": 69.31,
+      "hellaswag": 70.95,
+      "winogrande": 72.69,
+      "arc_easy": 73.06,
+      "arc_challenge": 48.89,
+      "openbookqa": 40.8,
+      "mmlu": 59.71
+    },
+    "kpa3mix10": {
+      "triviaqa": 44.36,
+      "nq_open": 14.27,
+      "boolq": 82.84,
+      "rte": 65.34,
+      "hellaswag": 70.7,
+      "winogrande": 72.38,
+      "arc_easy": 72.9,
+      "arc_challenge": 48.29,
+      "openbookqa": 41.0,
+      "mmlu": 57.54
+    },
+    "kpaM4m12": {
+      "triviaqa": 47.16,
+      "nq_open": 14.68,
+      "boolq": 82.78,
+      "rte": 62.82,
+      "hellaswag": 70.27,
+      "winogrande": 72.06,
+      "arc_easy": 73.02,
+      "arc_challenge": 47.95,
+      "openbookqa": 39.6,
+      "mmlu": 57.73
+    },
+    "kpaU4m12": {
+      "triviaqa": 42.36,
+      "nq_open": 12.96,
+      "boolq": 83.73,
+      "rte": 71.48,
+      "hellaswag": 71.3,
+      "winogrande": 72.3,
+      "arc_easy": 73.78,
+      "arc_challenge": 48.63,
+      "openbookqa": 40.0,
+      "mmlu": 60.73
+    }
   },
-  "uniform": {
-   "triviaqa": 40.8,
-   "nq_open": 13.63,
-   "boolq": 82.94,
-   "rte": 65.34,
-   "hellaswag": 70.48,
-   "winogrande": 71.74,
-   "arc_easy": 71.09,
-   "arc_challenge": 47.53,
-   "openbookqa": 39.2,
-   "mmlu": 55.58
-  },
-  "OWL": {
-   "triviaqa": 41.22,
-   "nq_open": 13.16,
-   "boolq": 82.72,
-   "rte": 65.34,
-   "hellaswag": 70.99,
-   "winogrande": 72.06,
-   "arc_easy": 72.69,
-   "arc_challenge": 48.63,
-   "openbookqa": 40.6,
-   "mmlu": 57.78
-  },
-  "kpa2r10": {
-   "triviaqa": 43.44,
-   "nq_open": 13.38,
-   "boolq": 83.09,
-   "rte": 69.31,
-   "hellaswag": 70.95,
-   "winogrande": 72.69,
-   "arc_easy": 73.06,
-   "arc_challenge": 48.89,
-   "openbookqa": 40.8,
-   "mmlu": 59.71
-  }
- }
+  "note_kpa3mix10": "kpa3mix10: LP fact objective = mean over CounterFact (fit subjects), TriviaQA-train and NQ-train answer NLL, each per its OWL-to-dense gap; all benchmarks run (zero-shot and MMLU added Dec 20, 2026: MMLU 57.54 vs OWL 57.78, zero-shot avg 64.78 vs 64.72, both ties). Paired vs OWL: triviaqa 379 vs 222 (z 6.4), nq_open 127 vs 87 (z 2.7); vs kpa2r10: triviaqa 275 vs 229 (z 2.0), nq_open 102 vs 70 (z 2.4). Dense-known QA kept: triviaqa 63.1, nq 43.4. CounterFact recall of dense-known 0.759 (kpa2r10 0.785, OWL 0.690), C4 loss 2.7596, WikiText ppl 10.461.",
+  "note_kpaM4m12": "kpaM4m12: iterated from uniform on mixed-format curves. Paired wins vs losses: triviaqa vs OWL 519/222 (z 10.9), vs kpa2r10 413/227 (z 7.4), vs kpa3mix10 378/238 (z 5.6); nq_open vs OWL 160/105 (z 3.4), vs kpa2r10 141/94 (z 3.1), vs kpa3mix10 118/103 (z 1.0).",
+  "note_kpaU4m12": "kpaU4m12: iterated from uniform on CounterFact curves only. Paired wins vs losses: triviaqa vs OWL 362/305 (z 2.2), vs kpa2r10 253/307 (z -2.3), vs kpa3mix10 266/366 (z -4.0); nq_open vs OWL 113/120 (z -0.5), vs kpa2r10 95/110 (z -1.0), vs kpa3mix10 91/138 (z -3.1)."
 }
