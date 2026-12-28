@@ -15,6 +15,7 @@ At the same perplexity as OWL, knowledge-priced allocation brings back about twi
 - **OWL's tuning:** no OWL strength from λ = 0.04 to 0.16 recovers more than 38.7% of forgotten facts, and that one costs perplexity 11.13.
 - **From uniform:** iterating from uniform instead of OWL recovers 60.2% of forgotten facts at perplexity 10.50 (kpaU4m12), against 49.6% for kpa2r10 at 10.51 and 23.6% for OWL at 10.52. It also has the best MMLU (60.7) and zero-shot average (65.9) of the pruned models measured, but it trails kpa2r10 on TriviaQA (42.4 vs 43.4) and only ties OWL on NQ-open.
 - **SparseGPT:** the Wanda-fitted kpaU4m12 schedule transfers. With SparseGPT it recovers 53.2% of forgotten facts against 25.8% for OWL, at equal C4 loss and slightly lower perplexity (10.41 vs 10.45). MMLU is 1.4 points higher (z 4.4), TriviaQA 1.7 higher (z 3.1), and the zero-shot average and NQ-open tie.
+- **Second model:** the same recipe, unchanged, works on Qwen3-8B. It recovers 56.9% of the facts uniform forgets, against 7.3% for OWL, at slightly lower perplexity than both (11.34, 11.35 and 11.40). QA, MMLU and zero-shot benchmarks have not been run on it yet.
 
 ## Setup
 
@@ -346,6 +347,30 @@ Benchmarks on the same two SparseGPT models (Dec 27, 2026):
 - **The zero-shot gain doesn't transfer:** +0.1, against +1.2 with Wanda. BoolQ is better (z 3.4) and ARC-Easy worse (z −2.6); the other five show no significant difference.
 - **QA behaves as with Wanda:** TriviaQA is 1.7 points higher (+1.1 with Wanda), 7% of the OWL-to-dense gap, and NQ-open ties.
 
+### Second model: Qwen3-8B
+
+`scripts/kpa_local.py` ran the from-uniform, CounterFact-only recipe with the Llama settings unchanged (Wanda, 50%, seed 0; Dec 28, 2026). Qwen3-8B knows 516 of the 4,000 facts (Llama knows 987), and uniform pruning forgets 123 of them. Uniform is the reference here because its perplexity is lower than OWL's, so its measured losses are the budget.
+
+| Schedule | Recall | Recovery | Recovery, test subjects | C4 loss | Perplexity | Gained / lost vs uniform |
+|---|---|---|---|---|---|---|
+| Dense | 100% | – | – | 2.7020 | 9.724 | – |
+| Uniform (reference) | 76.2% | 0% | 0% | 2.8993 | 11.354 | – |
+| OWL | 72.5% | 7.3% | 10.0% | 2.8938 | 11.401 | 9 / 28 (z −3.1) |
+| kpaU1 | 80.4% | 30.9% | 28.3% | 2.8956 | 11.293 | 38 / 16 (z 3.0) |
+| kpaU2 | 87.8% | 54.5% | 51.7% | 2.9105 | 11.645 | 67 / 7 (z 7.0) |
+| kpaU3 | 88.8% | 58.5% | 48.3% | 2.8953 | 11.433 | 72 / 7 (z 7.3) |
+| kpaU4 | 88.4% | 57.7% | 51.7% | 2.9044 | 11.485 | 71 / 8 (z 7.1) |
+| kpaU4m0 | 88.2% | 58.5% | 53.3% | 2.9079 | 11.473 | 72 / 10 (z 6.8) |
+| kpaU4m4 | 88.8% | 59.3% | 53.3% | 2.9052 | 11.444 | 73 / 8 (z 7.2) |
+| kpaU4m8 | 88.2% | 57.7% | 51.7% | 2.9003 | 11.375 | 71 / 9 (z 6.9) |
+| **kpaU4m12 (final)** | **88.4%** | **56.9%** | **51.7%** | 2.8996 | **11.338** | **70 / 7 (z 7.2)** |
+
+- **Held-out subjects:** kpaU4m12 recalls 86.4% against 75.2% for uniform (31 gained, 4 lost, z 4.6) and 71.5% for OWL (42 gained, 6 lost, z 5.2).
+- **OWL does not carry over:** on Qwen3-8B it recalls fewer facts than uniform.
+- **The schedule is model-specific:** by relative depth, the Qwen and Llama kpaU4m12 schedules are essentially uncorrelated (−0.06 for attention, 0.08 for MLPs). Both prune the first third of the MLPs least (average 0.43 and 0.42). What transfers is the recipe, not the numbers.
+- **Caveats:** the margin is chosen by WikiText-2 test perplexity, as on Llama. C4 loss equals uniform's and is slightly above OWL's (2.8996 vs 2.8938). One seed. No benchmarks beyond CounterFact yet.
+- **Cost:** 70 minutes on one RTX Pro 6000, about $5.40.
+
 ### Is OWL just under-tuned?
 
 No. OWL was also run at λ = 0.04, 0.12 and 0.16, and no strength comes close to kpa. All four use the same outlier ratios, so only λ changes.
@@ -412,7 +437,7 @@ Do the cheap checks that could sink the claim first, then widen the scope, then 
 
 | Step | Why it matters | Rough cost |
 | --- | --- | --- |
-| Qwen3 8B, then 1.7B and 14B: `scripts/kpa_local.py` runs the from-uniform, CounterFact-only recipe (kpaU) on one GPU and resumes after interruptions | One model is now the paper's main weakness. | Code ready, no real run yet. It reproduces the saved Llama kpaU schedules exactly, gave identical results after six forced restarts, and ran one full round on Qwen3-0.6B with very little data. Estimate for Qwen3-8B on an RTX Pro 6000: about 1.25–2 GPU-hours, plus benchmarks. The older multi-GPU `kpa_models.py` needs Modal. |
+| Qwen3-8B benchmarks (MMLU, seven zero-shot tasks, then TriviaQA and NQ-open), then Qwen3-1.7B and 14B with `scripts/kpa_local.py` | One model was the paper's main weakness; recall now holds on a second. | Recall and perplexity done for Qwen3-8B. The uniform, OWL and kpaU4m12 weights are kept in the Lightning Studio. MMLU + zero-shot: about 30 minutes for four models. |
 | A second sparsity, 60% | Fact loss and OWL's gains are both larger at higher sparsity. | About 2 GPU-hours per model |
 | Two or three more models, such as Llama-3.1-8B base, Qwen3-8B and Mistral-7B | The minimum for a main-conference claim. | About 2–3 GPU-hours per model |
 | SparseGPT: first apply Wanda-fitted schedules to SparseGPT; build SparseGPT-specific curves only if that fails | The nested-mask trick doesn't apply, because SparseGPT updates weights. Transferring the schedule may be enough. | Done (Dec 27, 2026): it transfers. 53.2% recovery vs 25.8% for OWL at matched quality. See Results. MMLU (+1.4) and TriviaQA (+1.7) also beat OWL; the zero-shot average and NQ-open tie. |
