@@ -1,4 +1,4 @@
-"""Benchmarks for the SparseGPT models saved by scripts/sparsegpt_transfer.py, on one machine, without Modal.
+"""Benchmarks for models saved by scripts/sparsegpt_transfer.py or scripts/kpa_local.py, on one machine, without Modal.
 
 Same lm-eval tasks, shots, limits and seed as BENCH_SUITE in runner.py: seven zero-shot tasks and MMLU (0-shot),
 NQ-open (1-shot) and the first 5,000 TriviaQA questions (1-shot). Suites run one at a time, each on every model
@@ -9,6 +9,7 @@ before the next suite starts, so stopping early still leaves complete comparison
     python scripts/bench_local.py --only zeroshot             # zero-shot tasks and MMLU only
     python scripts/bench_local.py --report                    # print the tables again
     python scripts/bench_local.py --report --method wanda     # the same tables for the saved Wanda runs
+    python scripts/bench_local.py --method wanda --model qwen3-8b --schedules owl,<final>,uniform,dense   # another model
 
 Safe to re-run: finished (model, suite) pairs are skipped.
 """
@@ -21,6 +22,9 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src"))
+from lib import models as M  # noqa: E402
+
 ZEROSHOT = ["boolq", "rte", "hellaswag", "winogrande", "arc_easy", "arc_challenge", "openbookqa"]
 NORMED = {"hellaswag", "arc_easy", "arc_challenge", "openbookqa"}  # scored with length-normalized accuracy
 # Keep in sync with BENCH_SUITE in runner.py: name -> (tasks, shots, limit)
@@ -37,7 +41,13 @@ def say(msg):
 
 
 def run_name(stem):
-    return f"{CFG.method}-{stem}-pd0.01-llama-3.1-8b" if stem != "uniform" else f"{CFG.method}-pd0.01-llama-3.1-8b"
+    if stem == "dense":  # folder names used by the earlier runs
+        return "Meta-Llama-3.1-8B-Instruct" if CFG.model == "llama-3.1-8b" else CFG.model
+    return M.run_name(CFG.method, stem, CFG.model)
+
+
+def model_path(stem):
+    return CFG.hf if stem == "dense" else CFG.out / run_name(stem)
 
 
 def newest(d, pattern):
@@ -69,7 +79,7 @@ def run(stem, suite):
     raw = CFG.out / "bench_raw" / run_name(stem) / suite
     shutil.rmtree(raw, ignore_errors=True)  # leftovers of an interrupted run
     cmd = [sys.executable, "-m", "lm_eval", "--model", "hf",
-           "--model_args", f"pretrained={CFG.out / run_name(stem)},dtype={CFG.dtype}",
+           "--model_args", f"pretrained={model_path(stem)},dtype={CFG.dtype}",
            "--tasks", tasks, "--num_fewshot", str(shots), "--device", CFG.device, "--batch_size", CFG.batch,
            "--output_path", str(raw), "--seed", "0", "--log_samples"]
     if limit:
@@ -125,19 +135,19 @@ def report(stems):
     S = {s: v for s, v in S.items() if v[0]}
     if not S:
         return print("no results yet")
-    print(f"\n{CFG.method} at 50%" + ("   [SMOKE TEST: these scores mean nothing]" if CFG.smoke else ""))
+    print(f"\n{CFG.model}, {CFG.method} at 50%" + ("   [SMOKE TEST: these scores mean nothing]" if CFG.smoke else ""))
     print(f"{'task':14s}" + "".join(f"{s:>11s}" for s in S))
     for t in ["mmlu", "zero-shot avg", "nq_open", "triviaqa"] + ZEROSHOT:
         if any(t in a for a, _ in S.values()):
             print(f"{t:14s}" + "".join(f"{a[t]:11.2f}" if t in a else f"{'-':>11s}" for a, _ in S.values()))
-    if "owl" not in S:
+    if CFG.ref not in S:
         return
     for s in S:
-        if s in ("owl", "uniform"):
+        if s in (CFG.ref, "uniform", "owl", "dense"):
             continue
-        print(f"\n{s} vs owl, question by question")
+        print(f"\n{s} vs {CFG.ref}, question by question")
         for t in ["mmlu", "nq_open", "triviaqa"] + ZEROSHOT:
-            a, b = S[s][1].get(t), S["owl"][1].get(t)
+            a, b = S[s][1].get(t), S[CFG.ref][1].get(t)
             if a and b:
                 assert a.keys() == b.keys(), f"{t}: the two models saw different questions"
                 w, l = sum(a[i] > b[i] for i in a), sum(a[i] < b[i] for i in a)
@@ -150,6 +160,8 @@ def main():
     ap.add_argument("--schedules", default="owl,kpaU4m12", help="comma list, in run order")
     ap.add_argument("--only", default=",".join(SUITES), help="comma list of zeroshot, nq_open, triviaqa")
     ap.add_argument("--method", default="sparsegpt", choices=["sparsegpt", "wanda"])
+    ap.add_argument("--model", default="llama-3.1-8b", choices=["tiny", *M.MODELS])
+    ap.add_argument("--ref", default="owl", help="baseline for the question-by-question comparison")
     ap.add_argument("--smoke", action="store_true", help="tiny random models, 2 questions per task; any machine")
     ap.add_argument("--report", action="store_true", help="only print the tables from saved results")
     ap.add_argument("--out", type=Path, default=Path.home() / "hallprune_out", help="where the pruned weights are")
@@ -159,10 +171,13 @@ def main():
     stems, suites = ([x for x in v.split(",") if x] for v in (CFG.schedules, CFG.only))
     if set(suites) - set(SUITES):
         sys.exit(f"unknown suite in --only: {sorted(set(suites) - set(SUITES))}")
-    CFG.results, CFG.limit, CFG.dtype, CFG.device, CFG.batch = ROOT / "results", None, "float16", "cuda:0", "auto"
+    CFG.results, CFG.limit, CFG.dtype, CFG.device, CFG.batch = ROOT / "results", None, M.MODELS.get(CFG.model, {}).get("dtype"), "cuda:0", "auto"
     if CFG.smoke:  # fp32: a random model's flat fp16 probabilities overflow on a CPU
         CFG.out = CFG.out / "smoke"
         CFG.results, CFG.limit, CFG.dtype, CFG.device, CFG.batch = CFG.out / "results", 2, "float32", "cpu", "8"
+    CFG.hf = CFG.out / "tiny-qwen3" if CFG.model == "tiny" else M.MODELS[CFG.model]["hf"]
+    if CFG.model == "tiny" and not CFG.smoke:
+        sys.exit("--model tiny is only for --smoke")
     if CFG.report:
         return report(stems)
 
@@ -173,8 +188,8 @@ def main():
         if not torch.cuda.is_available():
             sys.exit("No GPU found. Use --smoke to test on a CPU.")
     for s in stems:
-        if not (CFG.out / run_name(s) / "COMPLETE").exists():
-            sys.exit(f"no finished model at {CFG.out / run_name(s)}; run scripts/sparsegpt_transfer.py first")
+        if s != "dense" and not (CFG.out / run_name(s) / "COMPLETE").exists():
+            sys.exit(f"no finished model at {CFG.out / run_name(s)}; prune it first")
     failed = []
     for suite in suites:
         for s in stems:

@@ -412,7 +412,7 @@ Do the cheap checks that could sink the claim first, then widen the scope, then 
 
 | Step | Why it matters | Rough cost |
 | --- | --- | --- |
-| Qwen3 1.7B, 8B and 14B: `kpa_models.py` runs the whole pipeline with one recipe | Code written. A tiny one-round test on Qwen3-1.7B got through pruning, sweeps, the LP and perplexity matching; benchmarks and the report are untested, and parallel GPU use is not capped yet. On Qwen3-1.7B OWL is worse than uniform (perplexity 22.6 vs 20.6), so the pipeline matches the better baseline. | Not estimated |
+| Qwen3 8B, then 1.7B and 14B: `scripts/kpa_local.py` runs the from-uniform, CounterFact-only recipe (kpaU) on one GPU and resumes after interruptions | One model is now the paper's main weakness. | Code ready, no real run yet. It reproduces the saved Llama kpaU schedules exactly, gave identical results after six forced restarts, and ran one full round on Qwen3-0.6B with very little data. Estimate for Qwen3-8B on an RTX Pro 6000: about 1.25–2 GPU-hours, plus benchmarks. The older multi-GPU `kpa_models.py` needs Modal. |
 | A second sparsity, 60% | Fact loss and OWL's gains are both larger at higher sparsity. | About 2 GPU-hours per model |
 | Two or three more models, such as Llama-3.1-8B base, Qwen3-8B and Mistral-7B | The minimum for a main-conference claim. | About 2–3 GPU-hours per model |
 | SparseGPT: first apply Wanda-fitted schedules to SparseGPT; build SparseGPT-specific curves only if that fails | The nested-mask trick doesn't apply, because SparseGPT updates weights. Transferring the schedule may be enough. | Done (Dec 27, 2026): it transfers. 53.2% recovery vs 25.8% for OWL at matched quality. See Results. MMLU (+1.4) and TriviaQA (+1.7) also beat OWL; the zero-shot average and NQ-open tie. |
