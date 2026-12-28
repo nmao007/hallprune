@@ -411,7 +411,7 @@ No prior work found allocates sparsity by measured fact damage under explicit pe
 
 ## Limitations and open questions
 
-The result rests on one model, one sparsity level, one seed and Wanda only.
+The recall result holds on two models (Llama-3.1-8B-Instruct and Qwen3-8B), at one sparsity level and one seed. The curves are always fitted with Wanda; SparseGPT was tested only by transferring the Llama schedule.
 
 - **SparseGPT:** the Wanda-fitted schedule transfers, except for its zero-shot gain (see Results). Fitting curves on SparseGPT itself is untested, since the nested-mask trick doesn't apply.
 - **Format overlap:** curves and the main evaluation both use CounterFact-format prompts. Subjects are held out, but templates aren't. The TriviaQA and MMLU gains are real but smaller, and kpaU4m12 recovers more on CounterFact than kpa2r10 but less on TriviaQA.
