@@ -14,6 +14,7 @@ At the same perplexity as OWL, knowledge-priced allocation brings back about twi
 - **Mixed formats from uniform:** kpaM4m12 has the best QA scores (TriviaQA 47.2, NQ-open 14.7, against 41.2 and 13.2 for OWL) at perplexity 10.51, but it only ties OWL on MMLU and is 0.6 points lower on the zero-shot average. kpa3mix10 also only ties OWL on MMLU (57.5) and the zero-shot average (64.8). No schedule wins everywhere yet: fitting on QA data costs the MMLU gain.
 - **OWL's tuning:** no OWL strength from λ = 0.04 to 0.16 recovers more than 38.7% of forgotten facts, and that one costs perplexity 11.13.
 - **From uniform:** iterating from uniform instead of OWL recovers 60.2% of forgotten facts at perplexity 10.50 (kpaU4m12), against 49.6% for kpa2r10 at 10.51 and 23.6% for OWL at 10.52. It also has the best MMLU (60.7) and zero-shot average (65.9) of the pruned models measured, but it trails kpa2r10 on TriviaQA (42.4 vs 43.4) and only ties OWL on NQ-open.
+- **SparseGPT:** the Wanda-fitted kpaU4m12 schedule transfers. With SparseGPT it recovers 53.2% of forgotten facts against 25.8% for OWL, at equal C4 loss and slightly lower perplexity (10.41 vs 10.45). MMLU is 1.4 points higher (z 4.4), TriviaQA 1.7 higher (z 3.1), and the zero-shot average and NQ-open tie.
 
 ## Setup
 
@@ -317,6 +318,34 @@ All pruned schedules below are at perplexity 10.46–10.52:
 - **kpa3mix10 shows the same trade-off (measured Dec 20, 2026).** MMLU 57.5 against OWL's 57.8 (standard error 0.4) and a zero-shot average of 64.8 against 64.7: both ties. Both schedules fitted on QA data lose the MMLU gain, whether they start from OWL or from uniform.
 - **kpa2r10 is the most balanced schedule:** it beats OWL on everything except NQ-open, where it ties. Every schedule now has every benchmark run.
 
+### Transfer to SparseGPT
+
+The schedule fitted with Wanda also works for SparseGPT, without new curves. SparseGPT was run with OWL's and kpaU4m12's sparsities (128 C4 sequences, damping 0.01, seed 0). Recovery is over the 361 facts that uniform SparseGPT forgets.
+
+| Schedule | Recall | Recovery | Recovery, test subjects | WikiText-2 ppl | C4 loss |
+| --- | --- | --- | --- | --- | --- |
+| Uniform | 63.4% | 0 | 0 | 10.45 | 2.732 |
+| OWL | 69.5% | 25.8% | 27.2% | 10.45 | 2.732 |
+| **kpaU4m12** | **80.2%** | **53.2%** | **55.6%** | **10.41** | **2.732** |
+
+- **Fact by fact against OWL:** kpaU4m12 gains 132 facts and loses 26 (z 8.4). On test subjects it gains 66 and loses 16 (z 5.5).
+- **Matched quality without tuning:** C4 loss is equal to four decimals and perplexity is slightly lower, so no re-solve was needed.
+- **Slightly smaller than with Wanda:** recovery is 53.2% against 60.2% there.
+- **Limits:** one seed and one model. Uniform was pruned earlier on an H100; OWL and kpaU4m12 ran together on an RTX Pro 6000.
+
+Benchmarks on the same two SparseGPT models (Dec 27, 2026):
+
+|  | OWL | kpaU4m12 | Question by question |
+| --- | --- | --- | --- |
+| MMLU | 59.9 | **61.3** | 1,117 wins, 920 losses (z 4.4) |
+| Average of 7 zero-shot tasks | 65.7 | 65.8 | tie |
+| TriviaQA (first 5,000) | 42.4 | **44.1** | 393 wins, 310 losses (z 3.1) |
+| NQ-open | 12.2 | 12.1 | 125 wins, 126 losses (z −0.1) |
+
+- **MMLU transfers, with a smaller gain:** +1.4 points, against +3.0 with Wanda.
+- **The zero-shot gain doesn't transfer:** +0.1, against +1.2 with Wanda. BoolQ is better (z 3.4) and ARC-Easy worse (z −2.6); the other five show no significant difference.
+- **QA behaves as with Wanda:** TriviaQA is 1.7 points higher (+1.1 with Wanda), 7% of the OWL-to-dense gap, and NQ-open ties.
+
 ### Is OWL just under-tuned?
 
 No. OWL was also run at λ = 0.04, 0.12 and 0.16, and no strength comes close to kpa. All four use the same outlier ratios, so only λ changes.
@@ -359,7 +388,7 @@ No prior work found allocates sparsity by measured fact damage under explicit pe
 
 The result rests on one model, one sparsity level, one seed and Wanda only.
 
-- **SparseGPT:** it updates the remaining weights, so the nested-mask trick doesn't apply directly.
+- **SparseGPT:** the Wanda-fitted schedule transfers, except for its zero-shot gain (see Results). Fitting curves on SparseGPT itself is untested, since the nested-mask trick doesn't apply.
 - **Format overlap:** curves and the main evaluation both use CounterFact-format prompts. Subjects are held out, but templates aren't. The TriviaQA and MMLU gains are real but smaller, and kpaU4m12 recovers more on CounterFact than kpa2r10 but less on TriviaQA.
 - **Dependence on OWL:** the schedule doesn’t need OWL as a starting point, since iterating from uniform reaches 60.2% recovery at slightly lower perplexity than OWL. The loss budget still comes from OWL’s measured losses.
 - **Missing baselines:** EvoPress with fact loss as its fitness, and LayerIF with a knowledge validation set.
@@ -386,7 +415,7 @@ Do the cheap checks that could sink the claim first, then widen the scope, then 
 | Qwen3 1.7B, 8B and 14B: `kpa_models.py` runs the whole pipeline with one recipe | Code written. A tiny one-round test on Qwen3-1.7B got through pruning, sweeps, the LP and perplexity matching; benchmarks and the report are untested, and parallel GPU use is not capped yet. On Qwen3-1.7B OWL is worse than uniform (perplexity 22.6 vs 20.6), so the pipeline matches the better baseline. | Not estimated |
 | A second sparsity, 60% | Fact loss and OWL's gains are both larger at higher sparsity. | About 2 GPU-hours per model |
 | Two or three more models, such as Llama-3.1-8B base, Qwen3-8B and Mistral-7B | The minimum for a main-conference claim. | About 2–3 GPU-hours per model |
-| SparseGPT: first apply Wanda-fitted schedules to SparseGPT; build SparseGPT-specific curves only if that fails | The nested-mask trick doesn't apply, because SparseGPT updates weights. Transferring the schedule may be enough. | About 1 GPU-hour for the transfer test |
+| SparseGPT: first apply Wanda-fitted schedules to SparseGPT; build SparseGPT-specific curves only if that fails | The nested-mask trick doesn't apply, because SparseGPT updates weights. Transferring the schedule may be enough. | Done (Dec 27, 2026): it transfers. 53.2% recovery vs 25.8% for OWL at matched quality. See Results. MMLU (+1.4) and TriviaQA (+1.7) also beat OWL; the zero-shot average and NQ-open tie. |
 | A second seed for calibration data and fact split | Rules out a lucky split. | About 1 GPU-hour |
 
 ### 3. Baselines and loose ends
@@ -395,6 +424,8 @@ Do the cheap checks that could sink the claim first, then widen the scope, then 
 - **Reconcile with UniComp:** show that multiple-choice knowledge tests hide recall loss, using MMLU against recall on the same models (data already exists).
 - **Test Hoang et al.'s displacement claim:** check whether few-shot prompting brings forgotten facts back in pruned models. This is cheap, about 0.3 GPU-hours.
 - **Ablations:** no convexification, a single round, and fewer facts or levels in the curves. These are mostly CPU or cheap re-solves on existing curves.
+
+**Compute (Dec 21, 2026):** a Lightning AI Studio is set up on CPU with the repo and the Modal versions of the main packages (torch 2.15.0, transformers 5.22.0, lm-eval 0.4.13, numpy 2.4.6). The LP solver reproduces kpa3mix10 and kpaU2 exactly there. The Llama weights are downloaded there. `runner.py` still depends on Modal. For the SparseGPT transfer test, `scripts/sparsegpt_transfer.py` runs without Modal: it prunes with the OWL and kpaU4m12 schedules and measures recall, C4 loss and perplexity against the saved uniform SparseGPT run. It passed a CPU test on a tiny random model, including resuming after an interruption, and its scoring reproduces the saved Wanda numbers. The real run took 10 minutes for both models on an RTX Pro 6000.
 
 ### 4. Writing
 

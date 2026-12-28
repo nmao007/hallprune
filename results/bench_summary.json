@@ -88,5 +88,32 @@
   },
   "note_kpa3mix10": "kpa3mix10: LP fact objective = mean over CounterFact (fit subjects), TriviaQA-train and NQ-train answer NLL, each per its OWL-to-dense gap; all benchmarks run (zero-shot and MMLU added Dec 20, 2026: MMLU 57.54 vs OWL 57.78, zero-shot avg 64.78 vs 64.72, both ties). Paired vs OWL: triviaqa 379 vs 222 (z 6.4), nq_open 127 vs 87 (z 2.7); vs kpa2r10: triviaqa 275 vs 229 (z 2.0), nq_open 102 vs 70 (z 2.4). Dense-known QA kept: triviaqa 63.1, nq 43.4. CounterFact recall of dense-known 0.759 (kpa2r10 0.785, OWL 0.690), C4 loss 2.7596, WikiText ppl 10.461.",
   "note_kpaM4m12": "kpaM4m12: iterated from uniform on mixed-format curves. Paired wins vs losses: triviaqa vs OWL 519/222 (z 10.9), vs kpa2r10 413/227 (z 7.4), vs kpa3mix10 378/238 (z 5.6); nq_open vs OWL 160/105 (z 3.4), vs kpa2r10 141/94 (z 3.1), vs kpa3mix10 118/103 (z 1.0).",
-  "note_kpaU4m12": "kpaU4m12: iterated from uniform on CounterFact curves only. Paired wins vs losses: triviaqa vs OWL 362/305 (z 2.2), vs kpa2r10 253/307 (z -2.3), vs kpa3mix10 266/366 (z -4.0); nq_open vs OWL 113/120 (z -0.5), vs kpa2r10 95/110 (z -1.0), vs kpa3mix10 91/138 (z -3.1)."
+  "note_kpaU4m12": "kpaU4m12: iterated from uniform on CounterFact curves only. Paired wins vs losses: triviaqa vs OWL 362/305 (z 2.2), vs kpa2r10 253/307 (z -2.3), vs kpa3mix10 266/366 (z -4.0); nq_open vs OWL 113/120 (z -0.5), vs kpa2r10 95/110 (z -1.0), vs kpa3mix10 91/138 (z -3.1).",
+  "scores_sparsegpt": {
+    "OWL": {
+      "boolq": 81.22,
+      "rte": 67.87,
+      "hellaswag": 73.61,
+      "winogrande": 72.61,
+      "arc_easy": 74.03,
+      "arc_challenge": 48.89,
+      "openbookqa": 41.4,
+      "mmlu": 59.88,
+      "nq_open": 12.16,
+      "triviaqa": 42.42
+    },
+    "kpaU4m12": {
+      "boolq": 83.18,
+      "rte": 70.04,
+      "hellaswag": 73.46,
+      "winogrande": 72.77,
+      "arc_easy": 72.47,
+      "arc_challenge": 48.89,
+      "openbookqa": 39.6,
+      "mmlu": 61.28,
+      "nq_open": 12.13,
+      "triviaqa": 44.08
+    }
+  },
+  "note_sparsegpt": "SparseGPT pruned with the Wanda-fitted schedules, same benchmark settings, RTX Pro 6000. kpaU4m12 vs OWL: mmlu 1117 vs 920 (z 4.4), triviaqa 393 vs 310 (z 3.1), nq_open 125 vs 126 (z -0.1)."
 }
