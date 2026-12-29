@@ -15,7 +15,7 @@ At the same perplexity as OWL, knowledge-priced allocation brings back about twi
 - **OWL's tuning:** no OWL strength from λ = 0.04 to 0.16 recovers more than 38.7% of forgotten facts, and that one costs perplexity 11.13.
 - **From uniform:** iterating from uniform instead of OWL recovers 60.2% of forgotten facts at perplexity 10.50 (kpaU4m12), against 49.6% for kpa2r10 at 10.51 and 23.6% for OWL at 10.52. It also has the best MMLU (60.7) and zero-shot average (65.9) of the pruned models measured, but it trails kpa2r10 on TriviaQA (42.4 vs 43.4) and only ties OWL on NQ-open.
 - **SparseGPT:** the Wanda-fitted kpaU4m12 schedule transfers. With SparseGPT it recovers 53.2% of forgotten facts against 25.8% for OWL, at equal C4 loss and slightly lower perplexity (10.41 vs 10.45). MMLU is 1.4 points higher (z 4.4), TriviaQA 1.7 higher (z 3.1), and the zero-shot average and NQ-open tie.
-- **Second model:** the same recipe, unchanged, works on Qwen3-8B. It recovers 56.9% of the facts uniform forgets, against 7.3% for OWL, at slightly lower perplexity than both (11.34, 11.35 and 11.40). QA, MMLU and zero-shot benchmarks have not been run on it yet.
+- **Second model:** the same recipe, unchanged, works on Qwen3-8B. It recovers 56.9% of the facts uniform forgets, against 7.3% for OWL, at slightly lower perplexity than both (11.34, 11.35 and 11.40). The benchmark gains do not carry over: kpaU4m12 is 1.0 point below uniform on MMLU (z −3.5) and 0.9 below on the zero-shot average, and roughly level with OWL (+0.5 and −0.3).
 
 ## Setup
 
@@ -368,8 +368,27 @@ Benchmarks on the same two SparseGPT models (Dec 27, 2026):
 - **Held-out subjects:** kpaU4m12 recalls 86.4% against 75.2% for uniform (31 gained, 4 lost, z 4.6) and 71.5% for OWL (42 gained, 6 lost, z 5.2).
 - **OWL does not carry over:** on Qwen3-8B it recalls fewer facts than uniform.
 - **The schedule is model-specific:** by relative depth, the Qwen and Llama kpaU4m12 schedules are essentially uncorrelated (−0.06 for attention, 0.08 for MLPs). Both prune the first third of the MLPs least (average 0.43 and 0.42). What transfers is the recipe, not the numbers.
-- **Caveats:** the margin is chosen by WikiText-2 test perplexity, as on Llama. C4 loss equals uniform's and is slightly above OWL's (2.8996 vs 2.8938). One seed. No benchmarks beyond CounterFact yet.
+- **Caveats:** the margin is chosen by WikiText-2 test perplexity, as on Llama. C4 loss equals uniform's and is slightly above OWL's (2.8996 vs 2.8938). One seed. TriviaQA and NQ-open have not been run.
 - **Cost:** 70 minutes on one RTX Pro 6000, about $5.40.
+
+**MMLU and zero-shot (all questions, 0-shot, same setup as Llama):**
+
+| Task | Dense | Uniform | OWL | kpaU4m12 | vs uniform (z) | vs OWL (z) |
+|---|---|---|---|---|---|---|
+| MMLU | 72.90 | **65.62** | 64.07 | 64.60 | −3.5 | 1.8 |
+| Zero-shot average | 69.47 | **65.52** | 64.92 | 64.64 | – | – |
+| BoolQ | 86.61 | 85.05 | 84.68 | 84.40 | −1.4 | −0.6 |
+| RTE | 77.62 | 70.04 | 68.59 | 72.56 | 1.6 | 2.2 |
+| HellaSwag | 75.00 | 66.91 | 66.20 | 64.91 | −8.2 | −5.4 |
+| WinoGrande | 68.19 | 68.75 | 67.40 | 67.88 | −0.7 | 0.4 |
+| ARC-Easy | 80.72 | 77.82 | 78.20 | 76.73 | −2.1 | −2.7 |
+| ARC-Challenge | 56.57 | 52.30 | 52.39 | 49.40 | −2.9 | −2.8 |
+| OpenBookQA | 41.60 | 37.80 | 37.00 | 36.60 | −0.9 | −0.3 |
+
+- **The recall gain costs general ability here.** kpaU4m12 is significantly below uniform on MMLU, HellaSwag and ARC, and below OWL on HellaSwag and ARC. No task is significantly better than uniform. On Llama the same recipe beat uniform by 5.2 points on MMLU and 1.8 on the zero-shot average.
+- **Matching perplexity does not rule this out.** kpaU4m12 has slightly lower perplexity than uniform and equal C4 loss, yet loses on these tasks.
+- **Cause not known.** One hypothesis is that the CounterFact-only objective takes capacity from other skills. Possible fixes: more formats in the objective, or a third budget on held-in multiple-choice or commonsense data.
+- **What the paper can claim:** fact recall improves on both models at matched perplexity. General benchmark gains hold on Llama only.
 
 ### Is OWL just under-tuned?
 
@@ -437,7 +456,7 @@ Do the cheap checks that could sink the claim first, then widen the scope, then 
 
 | Step | Why it matters | Rough cost |
 | --- | --- | --- |
-| Qwen3-8B benchmarks (MMLU, seven zero-shot tasks, then TriviaQA and NQ-open), then Qwen3-1.7B and 14B with `scripts/kpa_local.py` | One model was the paper's main weakness; recall now holds on a second. | Recall and perplexity done for Qwen3-8B. The uniform, OWL and kpaU4m12 weights are kept in the Lightning Studio. MMLU + zero-shot: about 30 minutes for four models. |
+| Find out why kpaU4m12 loses general ability on Qwen3-8B, then fix it; after that Qwen3-1.7B and 14B with `scripts/kpa_local.py` | Recall improves on both models, but MMLU and zero-shot improve on Llama only. | MMLU and zero-shot are done for Qwen3-8B; TriviaQA and NQ-open are not. The uniform, OWL and kpaU4m12 weights are kept in the Lightning Studio. |
 | A second sparsity, 60% | Fact loss and OWL's gains are both larger at higher sparsity. | About 2 GPU-hours per model |
 | Two or three more models, such as Llama-3.1-8B base, Qwen3-8B and Mistral-7B | The minimum for a main-conference claim. | About 2–3 GPU-hours per model |
 | SparseGPT: first apply Wanda-fitted schedules to SparseGPT; build SparseGPT-specific curves only if that fails | The nested-mask trick doesn't apply, because SparseGPT updates weights. Transferring the schedule may be enough. | Done (Dec 27, 2026): it transfers. 53.2% recovery vs 25.8% for OWL at matched quality. See Results. MMLU (+1.4) and TriviaQA (+1.7) also beat OWL; the zero-shot average and NQ-open tie. |
