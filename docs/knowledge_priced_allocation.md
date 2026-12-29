@@ -4,7 +4,7 @@ Nov 29, 2026 · nathan
 
 ## Summary
 
-At the same perplexity as OWL, knowledge-priced allocation brings back about twice as many forgotten facts: 49.6% vs 23.6% on Llama-3.1-8B-Instruct pruned to 50% with Wanda.
+**Main claim (Dec 28, 2026):** at matched perplexity, knowledge-priced allocation recovers more than half of the facts uniform pruning forgets, while MMLU and the zero-shot average stay within about one point of uniform pruning or improve. It recovers 60.2% on Llama-3.1-8B-Instruct and 56.9% on Qwen3-8B, against 23.6% and 7.3% for OWL (Wanda, 50%, kpaU4m12). The evidence and limits are in "Fact recovery against general benchmarks".
 
 - **Problem:** one-shot pruning (Wanda, SparseGPT) to 50% barely moves perplexity, but the model forgets about 38% of the facts it used to recall.
 - **Diagnosis:** the loss comes from early-layer MLPs. Error at subject tokens starts modest in each layer and compounds downstream, so fixes to the per-layer pruning objective don't help.
@@ -385,10 +385,44 @@ Benchmarks on the same two SparseGPT models (Dec 27, 2026):
 | ARC-Challenge | 56.57 | 52.30 | 52.39 | 49.40 | −2.9 | −2.8 |
 | OpenBookQA | 41.60 | 37.80 | 37.00 | 36.60 | −0.9 | −0.3 |
 
-- **The recall gain costs general ability here.** kpaU4m12 is significantly below uniform on MMLU, HellaSwag and ARC, and below OWL on HellaSwag and ARC. No task is significantly better than uniform. On Llama the same recipe beat uniform by 5.2 points on MMLU and 1.8 on the zero-shot average.
-- **Matching perplexity does not rule this out.** kpaU4m12 has slightly lower perplexity than uniform and equal C4 loss, yet loses on these tasks.
-- **Cause not known.** One hypothesis is that the CounterFact-only objective takes capacity from other skills. Possible fixes: more formats in the objective, or a third budget on held-in multiple-choice or commonsense data.
-- **What the paper can claim:** fact recall improves on both models at matched perplexity. General benchmark gains hold on Llama only.
+- **General benchmarks drop slightly here.** kpaU4m12 is significantly below uniform on MMLU, HellaSwag, ARC-Easy and ARC-Challenge, and below OWL on HellaSwag and both ARC sets. No task is significantly better than uniform.
+- **Matching perplexity does not rule this out.** kpaU4m12 has slightly lower perplexity than uniform and equal C4 loss, yet scores lower on these tasks.
+- **Cause not known.** One hypothesis is that the CounterFact-only objective takes capacity from other skills. Possible fixes: more formats in the objective, or a third loss budget on held-in multiple-choice or commonsense data.
+
+### Fact recovery against general benchmarks
+
+The claim is that kpaU4m12 recovers lost facts without falling far behind on general benchmarks. It is not that it wins on them.
+
+**kpaU4m12 compared with uniform:**
+
+| | Llama-3.1-8B-Instruct | Qwen3-8B |
+|---|---|---|
+| Uniform-forgotten facts recovered | 60.2% | 56.9% |
+| Perplexity, kpaU4m12 / uniform | 10.50 / 10.72 | 11.34 / 11.35 |
+| MMLU | +5.2 | −1.0 |
+| Zero-shot average | +1.8 | −0.9 |
+
+**Damage relative to the dense model (lower is better):**
+
+| | Uniform | OWL | kpaU4m12 |
+|---|---|---|---|
+| Llama: known facts forgotten (of 987) | 377 | 306 | **164** |
+| Llama: MMLU points lost | 12.9 | 10.7 | **7.7** |
+| Llama: zero-shot points lost | 6.4 | 5.8 | **4.6** |
+| Qwen: known facts forgotten (of 516) | 123 | 142 | **60** |
+| Qwen: MMLU points lost | **7.3** | 8.8 | 8.3 |
+| Qwen: zero-shot points lost | **4.0** | 4.6 | 4.8 |
+| Qwen: HellaSwag points lost | **8.1** | 8.8 | 10.1 |
+
+- **Size of the Qwen drop:** about 14% more MMLU damage than uniform, for about half the forgotten facts. OWL's MMLU is 1.6 points below uniform's.
+- **Significance:** the MMLU drop (z −3.5) and the HellaSwag drop (z −8.2) are unlikely to be question-sampling luck. These z-scores don't cover the choice of calibration sample, since each schedule was pruned once with seed 0.
+
+**How to state it in the paper:**
+
+- Give the numbers. Avoid "no loss" or "comparable", because the Qwen MMLU drop is significant.
+- "Within about one point" holds only for MMLU and the zero-shot average. Also report the worst tasks: on Qwen, ARC-Challenge falls 2.9 points and HellaSwag 2.0.
+- Use uniform as the common baseline on both models. It is the stronger baseline on Qwen, and OWL is the stronger one on Llama, so report both.
+- Don't claim that the method improves general benchmarks. That holds on Llama only.
 
 ### Is OWL just under-tuned?
 
@@ -434,7 +468,10 @@ The recall result holds on two models (Llama-3.1-8B-Instruct and Qwen3-8B), at o
 
 - **SparseGPT:** the Wanda-fitted schedule transfers, except for its zero-shot gain (see Results). Fitting curves on SparseGPT itself is untested, since the nested-mask trick doesn't apply.
 - **Format overlap:** curves and the main evaluation both use CounterFact-format prompts. Subjects are held out, but templates aren't. The TriviaQA and MMLU gains are real but smaller, and kpaU4m12 recovers more on CounterFact than kpa2r10 but less on TriviaQA.
-- **Dependence on OWL:** the schedule doesn’t need OWL as a starting point, since iterating from uniform reaches 60.2% recovery at slightly lower perplexity than OWL. The loss budget still comes from OWL’s measured losses.
+- **Dependence on OWL:** the schedule doesn’t need OWL as a starting point, since iterating from uniform reaches 60.2% recovery at slightly lower perplexity than OWL. On Llama the loss budget still comes from OWL’s measured losses. On Qwen3-8B it comes from uniform's, so OWL isn't needed there at all.
+- **General benchmarks:** on Qwen3-8B, MMLU and the zero-shot average fall about one point below uniform, and the cause is unknown. With one model gaining and one losing, two models can't show which is typical.
+- **Margin selection:** the final margin is chosen by WikiText-2 test perplexity on both models. A held-out split would be cleaner.
+- **Not run on Qwen3-8B:** TriviaQA, NQ-open, SparseGPT and a second seed.
 - **Missing baselines:** EvoPress with fact loss as its fitness, and LayerIF with a knowledge validation set.
 - **Multi-token answers:** fitting the curves on mixed formats (kpa3mix10) helps but doesn’t close the gap. Net of newly lost answers, it regains 13.5% of what uniform pruning lost on TriviaQA, against 37% on CounterFact.
 
@@ -456,9 +493,10 @@ Do the cheap checks that could sink the claim first, then widen the scope, then 
 
 | Step | Why it matters | Rough cost |
 | --- | --- | --- |
-| Find out why kpaU4m12 loses general ability on Qwen3-8B, then fix it; after that Qwen3-1.7B and 14B with `scripts/kpa_local.py` | Recall improves on both models, but MMLU and zero-shot improve on Llama only. | MMLU and zero-shot are done for Qwen3-8B; TriviaQA and NQ-open are not. The uniform, OWL and kpaU4m12 weights are kept in the Lightning Studio. |
+| Look for the cause of Qwen3-8B's benchmark drop in the saved data: which blocks each schedule cuts hardest, and which MMLU subjects lose. | Explains the main limitation, and shows which fix is worth testing. | Free, no GPU |
+| If the cause is clear, add a limit on general ability to the LP and rerun Qwen3-8B. | Optional under the "stays close" claim, but the strongest answer to "the damage just moved from facts to other skills". Fallback: plot recall against MMLU for several schedules. | The method alone took 70 minutes (about $5.40) on an RTX Pro 6000; MMLU and zero-shot take about 8 minutes per model |
 | A second sparsity, 60% | Fact loss and OWL's gains are both larger at higher sparsity. | About 2 GPU-hours per model |
-| Two or three more models, such as Llama-3.1-8B base, Qwen3-8B and Mistral-7B | The minimum for a main-conference claim. | About 2–3 GPU-hours per model |
+| At least one more model: Qwen3-14B or 1.7B with `scripts/kpa_local.py`, or Mistral-7B | "Stays close" is a claim about consistency, and two models is thin support. With a second sparsity, this is the main gap for a main conference. | Qwen3-8B took about 70 minutes for the method plus about 32 for MMLU and zero-shot on four models |
 | SparseGPT: first apply Wanda-fitted schedules to SparseGPT; build SparseGPT-specific curves only if that fails | The nested-mask trick doesn't apply, because SparseGPT updates weights. Transferring the schedule may be enough. | Done (Dec 27, 2026): it transfers. 53.2% recovery vs 25.8% for OWL at matched quality. See Results. MMLU (+1.4) and TriviaQA (+1.7) also beat OWL; the zero-shot average and NQ-open tie. |
 | A second seed for calibration data and fact split | Rules out a lucky split. | About 1 GPU-hour |
 
@@ -473,10 +511,10 @@ Do the cheap checks that could sink the claim first, then widen the scope, then 
 
 ### 4. Writing
 
-**Status (Dec 21, 2026):** the paper's abstract, introduction, Related Work and Methodology sections are drafted and pushed to Overleaf (Nathan-HallPrune). None of them has been compiled yet. The introduction cites 16 new references, entered by hand in the inline bibliography, and cites ATP and Perturbation-Absorption as prior reports that early-layer error compounds. The abstract leads with kpaU4m12 (from uniform): 60% recovery vs 24% for OWL at matched perplexity, MMLU 60.7 vs 57.8, zero-shot 65.9 vs 64.7, and states that QA-fitted curves trade the MMLU gain for TriviaQA (47.2 vs 41.2). The title is still template text, and the setup, diagnosis, results, limitations and conclusion are missing.
+**Status (Dec 21, 2026):** the paper's abstract, introduction, Related Work and Methodology sections are drafted and pushed to Overleaf (Nathan-HallPrune). None of them has been compiled yet. The introduction cites 16 new references, entered by hand in the inline bibliography, and cites ATP and Perturbation-Absorption as prior reports that early-layer error compounds. The abstract leads with kpaU4m12 (from uniform): 60% recovery vs 24% for OWL at matched perplexity, MMLU 60.7 vs 57.8, zero-shot 65.9 vs 64.7, and states that QA-fitted curves trade the MMLU gain for TriviaQA (47.2 vs 41.2). **This abstract is now out of date (Dec 28, 2026):** it covers Llama only and says MMLU and the zero-shot average improve, so it should use the main claim above instead. The title is still template text, and the setup, diagnosis, results, limitations and conclusion are missing.
 
 A checked citation list for the introduction and related work is in [related_work.md](related_work.md) (Dec 20, 2026). It flags two papers we hadn't covered: ATP (arXiv 2502.14770) and Perturbation-Absorption (arXiv 2606.15161). Both already report that early-layer error compounds, which narrows the novelty of the diagnosis. ATP should be added as a baseline.
 
 1. Core figures: exchange-rate curves (fact vs C4 slope per group), the recovery-vs-perplexity frontier, and the subject-token error that compounds by layer.
 2. Draft the paper around three claims: the diagnosis, the method, and the negative results on per-layer objective fixes.
-3. Pick a target: a workshop now, or a main conference once sections 1 and 2 hold.
+3. Pick a target. The current results are enough for a workshop paper that reports the Qwen benchmark drop openly. A main conference needs at least a third model and a second sparsity.
